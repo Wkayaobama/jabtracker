@@ -111,7 +111,7 @@ async def test_only_the_documented_paths_are_public(app, client):
     assert set((await client.get("/api/health")).json()) == {"status", "project"}
     assert (await client.get("/api/ready")).json() == {
         "status": "ready",
-        "checks": {"mongo": "ok"},
+        "checks": {"mongo": "ok", "scheduler": "ok"},
     }
     # The health probe exposes no configuration or data.
     assert set((await client.get("/api/health")).json()) == {"status", "project"}
@@ -346,9 +346,10 @@ async def test_authenticated_download_is_safe_to_hand_to_a_browser(client, db):
 # Paid operations: cannot be triggered anonymously
 # ---------------------------------------------------------------------------
 
-async def test_anonymous_cannot_trigger_paid_operations(client, db, monkeypatch, app_settings):
+async def test_anonymous_cannot_trigger_paid_operations(app, client, db, monkeypatch, app_settings):
     """Scrapes spend Apify + Anthropic credit; chat spends Anthropic credit."""
     app_settings.apify_token = "apify_api_configured"  # otherwise we'd stop at 400
+    app_settings.anthropic_api_key = "sk-ant-configured"
     target_id = (
         await db.scrape_targets.insert_one(
             {"url": "https://jobs.example.com", "name": "Example", "active": True,
@@ -360,13 +361,13 @@ async def test_anonymous_cannot_trigger_paid_operations(client, db, monkeypatch,
     calls = []
 
     async def spy_scrape(*args, **kwargs):
-        calls.append(("scrape", args))
+        calls.append(("scrape", kwargs))
 
     async def spy_stream_chat(**kwargs):
         calls.append(("chat", kwargs))
         yield "should never run"
 
-    monkeypatch.setattr("app.routes.scraper.run_scrape", spy_scrape)
+    monkeypatch.setattr("app.scraping.pipeline.run_scrape", spy_scrape)
     monkeypatch.setattr("app.routes.documents.stream_chat", spy_stream_chat)
 
     run_one = await client.post(f"/api/scraper/run/{target_id}", json={"max_items": 500})
@@ -387,7 +388,9 @@ async def test_anonymous_cannot_trigger_paid_operations(client, db, monkeypatch,
         f"/api/scraper/run/{target_id}", headers=AUTH, json={"max_items": 5}
     )
     assert started.status_code == 200
+    await app.state.scrapes.wait_idle()
     assert [name for name, _ in calls] == ["scrape"]
+    assert calls[0][1]["max_pages"] == 5 and calls[0][1]["triggered_by"] == "manual"
 
 
 async def test_anonymous_cannot_change_configuration_or_data(client, db):

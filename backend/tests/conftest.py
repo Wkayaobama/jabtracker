@@ -33,6 +33,13 @@ def app_settings(monkeypatch):
     monkeypatch.setattr(settings, "cors_allowed_origins", "")
     monkeypatch.setattr(settings, "apify_token", "")
     monkeypatch.setattr(settings, "anthropic_api_key", "")
+    for name in (
+        "scheduler_tick_seconds", "scrape_heartbeat_seconds", "scrape_stale_after_seconds",
+        "scrape_deadline_seconds", "max_concurrent_scrapes", "shutdown_grace_seconds",
+        "apify_run_timeout_secs", "apify_memory_mbytes", "mongo_url", "mongo_db",
+        "mongo_startup_timeout_seconds", "ai_model",
+    ):
+        monkeypatch.setattr(settings, name, getattr(settings, name))  # restored after the test
     return settings
 
 
@@ -57,16 +64,61 @@ async def db():
 
 
 @pytest_asyncio.fixture
-async def app(db, app_settings):
+async def scrapes(db, app_settings):
+    """The scrape service on the per-test database."""
+    from app.scraping.service import ScrapeService
+
+    service = ScrapeService(db)
+    try:
+        yield service
+    finally:
+        await service.shutdown(grace=5)
+
+
+@pytest_asyncio.fixture
+async def scrape(scrapes):
+    """Start a scrape the way the app does and wait for it to end:
+    ``await scrape(target_id, max_pages=5)``."""
+
+    async def run(target_id: str, **options) -> None:
+        await scrapes.trigger(target_id, **options)
+        await scrapes.wait_idle()
+
+    return run
+
+
+@pytest_asyncio.fixture
+async def app(db, scrapes, app_settings):
     """The real application wired to the per-test database.
 
-    Built without running the lifespan: routes only need ``app.state.db``.
+    Built without running the lifespan (tests/test_startup.py covers that):
+    the pieces the lifespan would create are attached here instead. The
+    scheduler is running, but with an interval long enough that only its
+    immediate first tick happens during a test.
     """
     from app.main import create_app
+    from app.scheduler import Scheduler
 
     application = create_app()
     application.state.db = db
-    return application
+    application.state.scrapes = scrapes
+    application.state.scheduler = Scheduler(scrapes, tick_seconds=3600)
+    application.state.scheduler.start()
+    await _first_tick(application.state.scheduler)
+    try:
+        yield application
+    finally:
+        await application.state.scheduler.stop()
+
+
+async def _first_tick(scheduler) -> None:
+    import asyncio
+
+    for _ in range(500):
+        if scheduler.state.last_success_at or scheduler.state.consecutive_failures:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the scheduler never completed a tick")
 
 
 @pytest_asyncio.fixture
@@ -143,7 +195,7 @@ async def make_target(db):
         doc = {
             "url": url, "name": "Example Careers", "description": "", "active": True,
             "goal": "", "cron_enabled": False, "cron_interval_minutes": 1440,
-            "status": "running", "scrape_count": 0, "job_count": 0,
+            "status": "idle", "scrape_count": 0, "job_count": 0,
             "last_error": None, "last_scraped_at": None, "cron_next_run": None,
             **fields,
         }

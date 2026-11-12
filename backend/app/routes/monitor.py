@@ -8,6 +8,7 @@ Provides:
   GET  /api/monitor/hallucinations — jobs flagged by quality analysis
   POST /api/monitor/analyze        — run/re-run quality checks on all jobs
   GET  /api/monitor/audit          — unified event log (sessions + errors + flags)
+  GET  /api/monitor/system         — scheduler health and running scrapes
 """
 import re
 from datetime import datetime, timedelta
@@ -15,7 +16,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Query, Request
 
-from app.timeutil import utcnow
+from app import database
+from app.timeutil import iso, utcnow
 
 router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
@@ -430,3 +432,38 @@ async def get_audit(
     if severity:
         events = [e for e in events if e["severity"] == severity]
     return events[:limit]
+
+
+# ---------------------------------------------------------------------------
+# System status — is collection actually happening?
+# ---------------------------------------------------------------------------
+
+@router.get("/system")
+async def get_system(request: Request):
+    """Detail behind /api/ready: scheduler state (including its last error)
+    and what is running right now."""
+    db = request.app.state.db
+    scheduler = request.app.state.scheduler.health()
+    mongo = "ok" if await database.is_reachable(db) else "unavailable"
+
+    running = []
+    if mongo == "ok":
+        async for target in db.scrape_targets.find({"status": "running"}, {"name": 1, "run": 1}):
+            run = target.get("run") or {}
+            running.append(
+                {
+                    "target_id": str(target["_id"]),
+                    "target_name": target.get("name", ""),
+                    "triggered_by": run.get("triggered_by"),
+                    "since": iso(run.get("claimed_at")),
+                    "heartbeat_at": iso(run.get("heartbeat_at")),
+                }
+            )
+
+    healthy = mongo == "ok" and scheduler["status"] == "ok"
+    return {
+        "status": "ok" if healthy else "degraded",
+        "mongo": mongo,
+        "scheduler": scheduler,
+        "scrapes": {**request.app.state.scrapes.status(), "targets": running},
+    }

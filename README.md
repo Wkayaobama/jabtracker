@@ -83,6 +83,37 @@ The app talks directly to `api.anthropic.com` — there is no LLM gateway, no pr
 
 ---
 
+## Scheduling and recovery
+
+Turn on **Automated scanning** for a target and pick a frequency (15 minutes
+at the least). The backend's scheduler wakes up every minute and starts every
+target whose time has come — through the same code path the **Scan** button
+uses.
+
+- **No duplicate runs.** Starting a scan atomically claims its target. A second
+  request for a target that is already running gets `409`, however the two
+  requests are timed and whichever of them the scheduler is.
+- **At most `MAX_CONCURRENT_SCRAPES` (default 2) run at once**; others wait.
+- **Missed runs are not replayed.** After downtime each overdue target runs
+  once, and its next run is one interval after that.
+- **Restarts are safe.** Stopping the backend cancels running scans, aborts
+  their Apify runs and marks them `Interrupted`. If the process is killed
+  outright, the claim it held stops being refreshed and is released after
+  `SCRAPE_STALE_AFTER_SECONDS` (default 90) by the next scheduler check, so the
+  target can run again — within a couple of minutes, without intervention.
+  Docker restarts the backend automatically (`restart: unless-stopped`).
+- **A scan has a hard time limit** (`SCRAPE_DEADLINE_SECONDS`, default 1800);
+  the Apify run inside it is limited by `APIFY_RUN_TIMEOUT_SECS` (default 600).
+
+**Is it working?** `GET /api/ready` answers `503` when the database is
+unreachable or the scheduler is not doing its job (`"scheduler"` is `failing`,
+`stalled` or `stopped`), which also turns the container `unhealthy` in
+`docker compose ps`. The **Monitor** tab shows the same status with the
+scheduler's last error and what is being scanned right now
+(`GET /api/monitor/system`).
+
+---
+
 ## Security
 
 - **Every API route requires the token.** Requests without a valid

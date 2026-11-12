@@ -13,8 +13,13 @@ from datetime import datetime, timezone
 
 
 def utcnow() -> datetime:
-    """The current instant as an aware UTC datetime."""
-    return datetime.now(timezone.utc)
+    """The current instant as an aware UTC datetime.
+
+    Truncated to milliseconds — the precision MongoDB stores — so a value
+    compares equal to itself after a round trip through the database.
+    """
+    now = datetime.now(timezone.utc)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
 
 
 def as_utc(value: datetime) -> datetime:

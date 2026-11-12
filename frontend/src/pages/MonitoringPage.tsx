@@ -61,6 +61,30 @@ interface AuditEvent {
   target: string; message: string; details: Record<string, unknown>;
 }
 interface AnalysisResult { analyzed: number; flagged: number; clean: number; flag_rate: number; }
+interface SystemStatus {
+  status: 'ok' | 'degraded';
+  mongo: 'ok' | 'unavailable';
+  scheduler: {
+    status: 'ok' | 'failing' | 'stalled' | 'stopped';
+    tick_seconds: number;
+    last_success_at: string | null;
+    consecutive_failures: number;
+    last_error: string | null;
+    last_error_at: string | null;
+  };
+  scrapes: {
+    running: number;
+    max_concurrent: number;
+    targets: { target_id: string; target_name: string; triggered_by: string | null; since: string | null }[];
+  };
+}
+
+const SCHEDULER_EXPLANATION: Record<SystemStatus['scheduler']['status'], string> = {
+  ok: 'Checking for due targets on schedule.',
+  failing: 'The last check failed. Scheduled scans are not starting.',
+  stalled: 'No check has completed for several intervals. Scheduled scans are not starting.',
+  stopped: 'The scheduler is not running. Scheduled scans are not starting.',
+};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -179,12 +203,14 @@ export default function MonitoringPage() {
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [auditFilter, setAuditFilter] = useState<string>('all');
   const [refreshing, setRefreshing] = useState(false);
+  const [system, setSystem] = useState<SystemStatus | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const fetchAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [ov, tl, cats, tp, fl, au] = await Promise.all([
+      const [sys, ov, tl, cats, tp, fl, au] = await Promise.all([
+        apiFetch('/api/monitor/system').then((r) => r.ok ? r.json() : null),
         apiFetch('/api/monitor/overview').then((r) => r.ok ? r.json() : null),
         apiFetch('/api/monitor/timeline').then((r) => r.ok ? r.json() : []),
         apiFetch('/api/monitor/categories').then((r) => r.ok ? r.json() : []),
@@ -192,6 +218,7 @@ export default function MonitoringPage() {
         apiFetch('/api/monitor/hallucinations').then((r) => r.ok ? r.json() : { jobs: [], total: 0 }),
         apiFetch('/api/monitor/audit?limit=80').then((r) => r.ok ? r.json() : []),
       ]);
+      setSystem(sys);
       if (ov) setOverview(ov);
       setTimeline(tl);
       setCategories(cats);
@@ -253,6 +280,60 @@ export default function MonitoringPage() {
           Refresh
         </Button>
       </div>
+
+      {/* ── System status: is collection actually happening? ─────────────── */}
+      {system && (
+        <Card className={cn(system.status !== 'ok' && 'border-destructive/50 bg-destructive/5')}>
+          <CardContent className="p-4 space-y-2">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <span className="flex items-center gap-2">
+                {system.scheduler.status === 'ok'
+                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
+                  : <AlertTriangle className="h-4 w-4 text-destructive" />}
+                <span className="font-medium">Scheduler: {system.scheduler.status}</span>
+                <span className="text-xs text-muted-foreground">
+                  last successful check {timeAgo(system.scheduler.last_success_at)}
+                </span>
+              </span>
+              <span className="flex items-center gap-2">
+                {system.mongo === 'ok'
+                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
+                  : <AlertTriangle className="h-4 w-4 text-destructive" />}
+                <span className="font-medium">Database: {system.mongo}</span>
+              </span>
+              <span className="flex items-center gap-2">
+                <Zap className="h-4 w-4 text-primary" />
+                <span className="font-medium">
+                  {system.scrapes.running} scan{system.scrapes.running !== 1 ? 's' : ''} in progress
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  (up to {system.scrapes.max_concurrent} at once)
+                </span>
+              </span>
+            </div>
+            {system.scheduler.status !== 'ok' && (
+              <p className="text-xs text-destructive">
+                {SCHEDULER_EXPLANATION[system.scheduler.status]}
+                {system.scheduler.last_error && (
+                  <span className="block font-mono mt-1 break-words">
+                    {system.scheduler.last_error}
+                    {system.scheduler.consecutive_failures > 1
+                      ? ` (${system.scheduler.consecutive_failures} checks in a row)` : ''}
+                  </span>
+                )}
+              </p>
+            )}
+            {system.scrapes.targets.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Scanning now:{' '}
+                {system.scrapes.targets
+                  .map((t) => `${t.target_name || t.target_id} (${t.triggered_by === 'cron' ? 'scheduled' : 'manual'}, started ${timeAgo(t.since)})`)
+                  .join(' · ')}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* ══ STEP 12: PERFORMANCE DASHBOARD ════════════════════════════════ */}
 

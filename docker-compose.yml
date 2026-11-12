@@ -1,6 +1,7 @@
 services:
   frontend:
     build: ./frontend
+    restart: unless-stopped
     ports:
       # Published on loopback only. Set BIND_ADDRESS in .env to expose the
       # app to other machines — do that only behind TLS and with a strong
@@ -24,6 +25,13 @@ services:
 
   backend:
     build: ./backend
+    # Scheduled collection only happens while this is running, so bring it
+    # back after a crash or a reboot. On restart it releases whatever the
+    # previous process was scraping.
+    restart: unless-stopped
+    # Time for running scrapes to stop their Apify runs and record that they
+    # were interrupted (SHUTDOWN_GRACE_SECONDS, default 10) before Docker kills it.
+    stop_grace_period: 30s
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     volumes:
@@ -54,6 +62,7 @@ services:
 
   mongo:
     image: mongo:7
+    restart: unless-stopped
     # No published ports: MongoDB runs without authentication and must only
     # be reachable from the backend over the compose network.
     volumes:

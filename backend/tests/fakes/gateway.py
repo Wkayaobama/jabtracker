@@ -79,3 +79,33 @@ class FakeGateway:
 
     async def log_tail(self, run_id: str, *, max_chars: int = 1500) -> str:
         return self.log[-max_chars:]
+
+
+class HeldGateway(FakeGateway):
+    """A gateway whose runs stay RUNNING until the test calls ``release()``.
+
+    One instance is shared by every scrape in a test, so ``peak`` shows how
+    many Actor runs were ever in flight at the same time.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        import asyncio
+
+        self._gate = asyncio.Event()
+        self.entered = asyncio.Event()
+        self.active = 0
+        self.peak = 0
+
+    async def wait_for_finish(self, run_id: str, *, wait_secs: int) -> ActorRun:
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        self.entered.set()
+        try:
+            await self._gate.wait()
+        finally:
+            self.active -= 1
+        return await super().wait_for_finish(run_id, wait_secs=wait_secs)
+
+    def release(self) -> None:
+        self._gate.set()

@@ -54,7 +54,10 @@ async def test_startup_connects_prepares_the_database_and_reports_ready(fresh_da
             async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
                 ready = await client.get("/api/ready")  # public: no token sent
                 assert ready.status_code == 200
-                assert ready.json() == {"status": "ready", "checks": {"mongo": "ok"}}
+                assert ready.json() == {
+                    "status": "ready",
+                    "checks": {"mongo": "ok", "scheduler": "ok"},
+                }
                 assert (await client.get("/api/health")).status_code == 200
 
             db = app.state.db
@@ -129,10 +132,8 @@ async def test_readiness_turns_red_when_mongo_goes_away(app, client):
     try:
         response = await client.get("/api/ready")
         assert response.status_code == 503
-        assert response.json() == {
-            "status": "not_ready",
-            "checks": {"mongo": "unavailable"},
-        }
+        body = response.json()
+        assert body["status"] == "not_ready" and body["checks"]["mongo"] == "unavailable"
         # Liveness is independent: the process itself is fine.
         assert (await client.get("/api/health")).status_code == 200
     finally:

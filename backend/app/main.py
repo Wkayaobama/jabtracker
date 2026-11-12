@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -19,6 +18,8 @@ from app.routes import (
     sessions,
     targets,
 )
+from app.scheduler import Scheduler
+from app.scraping.service import ScrapeService
 from app.security import ApiTokenMiddleware
 
 # Declares the bearer scheme in the OpenAPI document (lock icons and the
@@ -62,21 +63,20 @@ async def lifespan(app: FastAPI):
     # ordinary, unbounded one instead of the intended capped collection.
     await analytics.ensure_capped(db)
 
-    # Start cron scheduler
-    from app.scheduler import scheduler_loop
-    scheduler_task = asyncio.create_task(scheduler_loop(db))
-    app.state.scheduler_task = scheduler_task
+    # One service starts every scrape; the scheduler is one of its callers.
+    # The scheduler's first tick runs straight away, which also releases any
+    # claim a previous process left behind.
+    service = ScrapeService(db)
+    scheduler = Scheduler(service, tick_seconds=settings.scheduler_tick_seconds)
+    app.state.scrapes = service
+    app.state.scheduler = scheduler
+    scheduler.start()
 
     try:
         yield
     finally:
-        scheduler_task.cancel()
-        try:
-            await scheduler_task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            log.exception("Cron scheduler task had failed")
+        await scheduler.stop()
+        await service.shutdown()
         client.close()
 
 
@@ -133,6 +133,9 @@ def create_app() -> FastAPI:
         """
         checks = {
             "mongo": "ok" if await database.is_reachable(app.state.db) else "unavailable",
+            # ok | failing | stalled | stopped — without it, nothing is
+            # collected automatically, so it counts towards readiness.
+            "scheduler": app.state.scheduler.health()["status"],
         }
         is_ready = all(state == "ok" for state in checks.values())
         response.status_code = 200 if is_ready else 503

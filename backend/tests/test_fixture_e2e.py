@@ -9,7 +9,6 @@ card format. The result is then read back through the HTTP API the UI uses.
 import pytest
 from bson import ObjectId
 
-from app.scraping import pipeline
 from tests.conftest import AUTH
 from tests.fakes.job_site import DECOY_HIDDEN, DECOY_SCRIPT, JOBS
 
@@ -17,13 +16,13 @@ pytestmark = pytest.mark.browser
 
 
 async def test_fixture_board_is_collected_end_to_end(
-    db, client, make_target, apify_platform, anthropic_api, job_site
+    db, client, scrape, make_target, apify_platform, anthropic_api, job_site
 ):
     apify_platform.execute_runs_in_browser()
     url = job_site.url("/careers")
     target_id = await make_target(url, name="Fixture Board")
 
-    await pipeline.run_scrape(db, target_id, max_pages=3, triggered_by="manual")
+    await scrape(target_id, max_pages=3)
 
     # --- the run itself -----------------------------------------------------
     session = await db.agent_sessions.find_one({"target_id": target_id})
@@ -73,12 +72,12 @@ async def test_fixture_board_is_collected_end_to_end(
     ],
 )
 async def test_pages_that_cannot_be_read_fail_clearly_end_to_end(
-    db, make_target, apify_platform, anthropic_api, job_site, path, fragments
+    db, scrape, make_target, apify_platform, anthropic_api, job_site, path, fragments
 ):
     apify_platform.execute_runs_in_browser()
     target_id = await make_target(job_site.url(path))
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
 
     session = await db.agent_sessions.find_one({"target_id": target_id})
     target = await db.scrape_targets.find_one({"_id": ObjectId(target_id)})
@@ -92,7 +91,7 @@ async def test_pages_that_cannot_be_read_fail_clearly_end_to_end(
 
 
 async def test_reintroducing_the_original_page_function_fails_end_to_end(
-    db, make_target, apify_platform, anthropic_api, job_site, monkeypatch
+    db, scrape, make_target, apify_platform, anthropic_api, job_site, monkeypatch
 ):
     """With the shipped bug put back, the scrape must end in an error that
     names the cause — not in an empty success."""
@@ -103,7 +102,7 @@ async def test_reintroducing_the_original_page_function_fails_end_to_end(
     apify_platform.execute_runs_in_browser()
     target_id = await make_target(job_site.url("/careers"))
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
 
     session = await db.agent_sessions.find_one({"target_id": target_id})
     assert session["status"] == "error"

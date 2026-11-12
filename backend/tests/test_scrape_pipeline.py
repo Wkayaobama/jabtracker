@@ -47,11 +47,11 @@ def assert_failed(session, target, *fragments, stage):
 # Success
 # ---------------------------------------------------------------------------
 
-async def test_successful_scrape_stores_validated_jobs(db, make_target, use_gateway, anthropic_api):
+async def test_successful_scrape_stores_validated_jobs(db, scrape, make_target, use_gateway, anthropic_api):
     gateway = use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     target_id = await make_target(URL, goal="backend roles")
 
-    await pipeline.run_scrape(db, target_id, max_pages=5, triggered_by="manual")
+    await scrape(target_id, max_pages=5)
     session, target, jobs = await outcome(db, target_id)
 
     assert session["status"] == "completed" and session["error"] is None
@@ -85,12 +85,12 @@ async def test_successful_scrape_stores_validated_jobs(db, make_target, use_gate
     assert "Target-specific goal: backend roles" in request["system"]
 
 
-async def test_scraping_again_adds_nothing_new(db, make_target, use_gateway, anthropic_api):
+async def test_scraping_again_adds_nothing_new(db, scrape, make_target, use_gateway, anthropic_api):
     use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert len(jobs) == 4
@@ -98,11 +98,11 @@ async def test_scraping_again_adds_nothing_new(db, make_target, use_gateway, ant
     assert target["scrape_count"] == 2
 
 
-async def test_a_page_with_no_postings_is_a_success_with_zero_jobs(db, make_target, use_gateway, anthropic_api):
+async def test_a_page_with_no_postings_is_a_success_with_zero_jobs(db, scrape, make_target, use_gateway, anthropic_api):
     use_gateway(FakeGateway(items=[ok_page(URL, "Open positions\n\nNo openings right now.")]))
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert session["status"] == "completed" and session["jobs_found"] == 0
@@ -121,7 +121,7 @@ async def test_a_page_with_no_postings_is_a_success_with_zero_jobs(db, make_targ
         ("TIMED-OUT", None),
     ],
 )
-async def test_unsuccessful_actor_run_is_reported(db, make_target, use_gateway, anthropic_api, status, message):
+async def test_unsuccessful_actor_run_is_reported(db, scrape, make_target, use_gateway, anthropic_api, status, message):
     # A failed run can still have left records behind; they must not be used.
     use_gateway(
         FakeGateway(status=status, status_message=message, items=[ok_page(URL, CAREERS_TEXT)],
@@ -129,7 +129,7 @@ async def test_unsuccessful_actor_run_is_reported(db, make_target, use_gateway, 
     )
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert_failed(session, target, f"ended as {status}", "run-1",
@@ -143,11 +143,11 @@ async def test_unsuccessful_actor_run_is_reported(db, make_target, use_gateway, 
     assert jobs == [] and anthropic_api.requests == []
 
 
-async def test_a_run_that_never_finishes_is_aborted_and_reported(db, make_target, use_gateway, anthropic_api):
+async def test_a_run_that_never_finishes_is_aborted_and_reported(db, scrape, make_target, use_gateway, anthropic_api):
     gateway = use_gateway(FakeGateway(never_finishes=True))
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
 
     assert_failed(session, target, "still RUNNING", "was aborted", stage="fetch")
@@ -155,7 +155,7 @@ async def test_a_run_that_never_finishes_is_aborted_and_reported(db, make_target
     assert gateway.waits == [660]  # the run timeout plus the grace period
 
 
-async def test_broken_page_function_is_reported_not_swallowed(db, make_target, use_gateway, anthropic_api):
+async def test_broken_page_function_is_reported_not_swallowed(db, scrape, make_target, use_gateway, anthropic_api):
     """What the original bug produced on Apify: a SUCCEEDED run whose only
     record is an error. It used to surface as 'page may be blocked'."""
     use_gateway(
@@ -163,7 +163,7 @@ async def test_broken_page_function_is_reported_not_swallowed(db, make_target, u
     )
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert_failed(session, target, "could not process any page", "$ is not a function", stage="fetch")
@@ -181,22 +181,22 @@ async def test_broken_page_function_is_reported_not_swallowed(db, make_target, u
         ([], ["produced no results"]),
     ],
 )
-async def test_pages_that_did_not_load_are_failures(db, make_target, use_gateway, anthropic_api, items, fragments):
+async def test_pages_that_did_not_load_are_failures(db, scrape, make_target, use_gateway, anthropic_api, items, fragments):
     use_gateway(FakeGateway(items=items))
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert_failed(session, target, *fragments, stage="fetch")
     assert jobs == [] and anthropic_api.requests == []
 
 
-async def test_apify_refusing_to_start_is_reported_with_its_reason(db, make_target, use_gateway, anthropic_api):
+async def test_apify_refusing_to_start_is_reported_with_its_reason(db, scrape, make_target, use_gateway, anthropic_api):
     use_gateway(FakeGateway(start_error=ApifyError("Apify rejected the API token (401). Check APIFY_TOKEN in .env.")))
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
 
     assert_failed(session, target, "401", "APIFY_TOKEN", stage="fetch")
@@ -207,26 +207,26 @@ async def test_apify_refusing_to_start_is_reported_with_its_reason(db, make_targ
 # Configuration is checked before anything is spent
 # ---------------------------------------------------------------------------
 
-async def test_missing_apify_token_fails_before_any_call(db, make_target, monkeypatch, anthropic_api):
+async def test_missing_apify_token_fails_before_any_call(db, scrape, make_target, monkeypatch, anthropic_api):
     def no_gateway(token):
         raise AssertionError("gateway must not be built without a token")
 
     monkeypatch.setattr(pipeline, "build_gateway", no_gateway)
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
 
     assert_failed(session, target, "Apify token not configured", "APIFY_TOKEN", stage="config")
     assert anthropic_api.requests == []
 
 
-async def test_missing_anthropic_key_fails_before_paying_for_an_apify_run(db, make_target, use_gateway, app_settings):
+async def test_missing_anthropic_key_fails_before_paying_for_an_apify_run(db, scrape, make_target, use_gateway, app_settings):
     gateway = use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     app_settings.anthropic_api_key = ""
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
 
     assert_failed(session, target, "ANTHROPIC_API_KEY is not set", stage="config")
@@ -249,25 +249,25 @@ async def test_missing_anthropic_key_fails_before_paying_for_an_apify_run(db, ma
         (text_reply("I can't help with that.", stop_reason="refusal"), ["declined", "refusal"]),
     ],
 )
-async def test_extraction_failures_are_reported(db, make_target, use_gateway, anthropic_api, reply, fragments):
+async def test_extraction_failures_are_reported(db, scrape, make_target, use_gateway, anthropic_api, reply, fragments):
     use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     anthropic_api.script(reply)
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert_failed(session, target, *fragments, stage="extract")
     assert jobs == []
 
 
-async def test_reply_without_a_tool_call_is_retried_once_then_reported(db, make_target, use_gateway, anthropic_api):
+async def test_reply_without_a_tool_call_is_retried_once_then_reported(db, scrape, make_target, use_gateway, anthropic_api):
     use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     target_id = await make_target(URL)
 
     # First attempt answers in prose; the retry returns the tool call.
     anthropic_api.script(text_reply("Here are the jobs I found: ..."))
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, _, jobs = await outcome(db, target_id)
     assert session["status"] == "completed" and len(jobs) == 4
     retry = anthropic_api.last_request["messages"]
@@ -276,7 +276,7 @@ async def test_reply_without_a_tool_call_is_retried_once_then_reported(db, make_
 
     # Prose twice in a row is a failure.
     anthropic_api.script(text_reply("prose"), text_reply("more prose"))
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
     assert_failed(session, target, "did not return structured job data", stage="extract")
 
@@ -285,7 +285,7 @@ async def test_reply_without_a_tool_call_is_retried_once_then_reported(db, make_
 # Validation before persistence
 # ---------------------------------------------------------------------------
 
-async def test_only_validated_records_reach_the_database(db, make_target, use_gateway, anthropic_api):
+async def test_only_validated_records_reach_the_database(db, scrape, make_target, use_gateway, anthropic_api):
     use_gateway(FakeGateway(items=[ok_page(URL, "irrelevant: the reply is scripted")]))
     anthropic_api.script(
         tool_reply(
@@ -308,7 +308,7 @@ async def test_only_validated_records_reach_the_database(db, make_target, use_ga
     )
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, _, jobs = await outcome(db, target_id)
 
     assert session["status"] == "completed"
@@ -332,7 +332,7 @@ async def test_only_validated_records_reach_the_database(db, make_target, use_ga
     assert sales["tags"] == ["B2B", "SaaS"]
 
 
-async def test_malformed_tool_input_is_an_extraction_failure(db, make_target, use_gateway, anthropic_api):
+async def test_malformed_tool_input_is_an_extraction_failure(db, scrape, make_target, use_gateway, anthropic_api):
     use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     anthropic_api.script(
         {**tool_reply([]), "content": [{"type": "tool_use", "id": "t", "name": "record_job_postings",
@@ -340,7 +340,7 @@ async def test_malformed_tool_input_is_an_extraction_failure(db, make_target, us
     )
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert_failed(session, target, "without a list of jobs", stage="extract")
@@ -351,7 +351,7 @@ async def test_malformed_tool_input_is_an_extraction_failure(db, make_target, us
 # Never left hanging
 # ---------------------------------------------------------------------------
 
-async def test_unexpected_crash_is_recorded_as_an_error(db, make_target, use_gateway, anthropic_api, monkeypatch):
+async def test_unexpected_crash_is_recorded_as_an_error(db, scrape, make_target, use_gateway, anthropic_api, monkeypatch):
     use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
 
     async def explode(*args, **kwargs):
@@ -360,25 +360,28 @@ async def test_unexpected_crash_is_recorded_as_an_error(db, make_target, use_gat
     monkeypatch.setattr(pipeline, "_store_new_jobs", explode)
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
 
     assert_failed(session, target, "Unexpected error", "KeyError", stage="internal")
 
 
-async def test_long_pages_are_flagged_when_text_is_cut(db, make_target, use_gateway, anthropic_api):
+async def test_long_pages_are_flagged_when_text_is_cut(db, scrape, make_target, use_gateway, anthropic_api):
     long_text = CAREERS_TEXT + "\n\n" + ("filler line\n" * 3000)
     use_gateway(FakeGateway(items=[ok_page(URL, long_text)]))
     target_id = await make_target(URL)
 
-    await pipeline.run_scrape(db, target_id)
+    await scrape(target_id)
     session, _, _ = await outcome(db, target_id)
 
     assert session["status"] == "completed" and session["text_truncated"] is True
 
 
-async def test_unknown_target_is_ignored(db):
-    await pipeline.run_scrape(db, "0123456789abcdef01234567")
+async def test_unknown_target_is_refused(db, scrapes):
+    from app.scraping.service import TargetNotFound
+
+    with pytest.raises(TargetNotFound):
+        await scrapes.trigger("0123456789abcdef01234567")
     assert await db.agent_sessions.count_documents({}) == 0
 
 

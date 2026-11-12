@@ -9,11 +9,17 @@
 Every way this can go wrong ends in the same place: the session and the
 target are marked ``error`` with a message that says what failed and what to
 check. A scrape never reports success unless each step actually succeeded.
+
+A scrape runs on behalf of a *claim* on its target (see ``service.py``). It
+only writes to the target while it still holds that claim, so a run that was
+given up for dead and replaced cannot overwrite its successor's state.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from dataclasses import dataclass
 from typing import Optional
 
 from bson import ObjectId
@@ -110,16 +116,39 @@ async def build_system_prompt(db, target: dict) -> tuple[str, list, str]:
 # Steps
 # ---------------------------------------------------------------------------
 
+@dataclass
+class _Progress:
+    """What a scrape has in flight, so it can be cleaned up if it is stopped."""
+
+    gateway: ApifyGateway | None = None
+    apify_run_id: str | None = None  # set while the Actor run may still be going
+
+
+async def _abort_quietly(progress: _Progress) -> None:
+    """Stop the Actor run we are abandoning, so it does not keep billing."""
+    if progress.gateway is None or progress.apify_run_id is None:
+        return
+    run_id, progress.apify_run_id = progress.apify_run_id, None
+    try:
+        await progress.gateway.abort(run_id)
+        log.info("Aborted Apify run %s", run_id)
+    except Exception as exc:
+        log.warning("Could not abort Apify run %s: %s", run_id, exc)
+
+
 async def _fetch_pages(
-    db, session_id, gateway: ApifyGateway, url: str, max_pages: int
+    db, session_id, progress: _Progress, url: str, max_pages: int
 ) -> tuple[list[PageRecord], list[PageRecord]]:
     """Run the Actor and return (pages with a result, pages that failed)."""
+    gateway = progress.gateway
+    assert gateway is not None
     timeout = settings.apify_run_timeout_secs
     run = await gateway.start_web_scraper(
         build_actor_input(url, max_pages=max_pages),
         timeout_secs=timeout,
         memory_mbytes=settings.apify_memory_mbytes,
     )
+    progress.apify_run_id = run.id
     await db.agent_sessions.update_one(
         {"_id": session_id},
         {"$set": {"apify_run_id": run.id, "apify_run_url": run.console_url}},
@@ -132,15 +161,14 @@ async def _fetch_pages(
     )
 
     if not run.finished:
-        try:
-            await gateway.abort(run.id)
-        except ApifyError as exc:
-            log.warning("Could not abort Apify run %s: %s", run.id, exc)
+        await _abort_quietly(progress)
         raise ScrapeFailure(
             f"Apify run {run.id} was still {run.status} after "
             f"{timeout + WAIT_GRACE_SECS}s and was aborted. See {run.console_url}",
             stage="fetch",
         )
+
+    progress.apify_run_id = None  # finished: nothing left to abort
 
     if not run.succeeded:
         detail = f": {run.status_message}" if run.status_message else ""
@@ -213,18 +241,60 @@ async def _store_new_jobs(db, target: dict, target_id: str, jobs) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Outcome recording
+# ---------------------------------------------------------------------------
+
+def _owned(target_id: str, claim_id: str) -> dict:
+    """Filter matching the target only while this run still holds its claim."""
+    return {"_id": ObjectId(target_id), "run.id": claim_id}
+
+
+async def _record_failure(
+    db, target_id: str, claim_id: str, session_id, message: str, stage: str
+) -> None:
+    now = utcnow()
+    await db.agent_sessions.update_one(
+        {"_id": session_id},
+        {
+            "$set": {
+                "completed_at": now,
+                "status": "error",
+                "error": message,
+                "error_stage": stage,
+            }
+        },
+    )
+    await db.scrape_targets.update_one(
+        _owned(target_id, claim_id),
+        {
+            "$set": {
+                "status": "error",
+                # One line for the target list; the session keeps the detail.
+                "last_error": message.splitlines()[0],
+                "last_scraped_at": now,
+            },
+            "$unset": {"run": ""},
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
 async def run_scrape(
     db,
     target_id: str,
+    *,
+    claim_id: str,
     max_pages: int = 50,
     triggered_by: str = "manual",
 ) -> None:
-    """Scrape one target and record the outcome on its session and target."""
-    target = await db.scrape_targets.find_one({"_id": ObjectId(target_id)})
+    """Scrape one claimed target and record the outcome on its session and
+    target. Does nothing if ``claim_id`` no longer holds the target."""
+    target = await db.scrape_targets.find_one(_owned(target_id, claim_id))
     if not target:
+        log.warning("Target %s is not held by claim %s; nothing to do", target_id, claim_id)
         return
     url: str = target["url"]
 
@@ -236,6 +306,7 @@ async def run_scrape(
                 "target_id": target_id,
                 "target_name": target.get("name", ""),
                 "target_url": url,
+                "claim_id": claim_id,
                 "started_at": utcnow(),
                 "completed_at": None,
                 "status": "running",
@@ -252,116 +323,140 @@ async def run_scrape(
         )
     ).inserted_id
 
+    progress = _Progress()
+    deadline = settings.scrape_deadline_seconds
     try:
-        # 1. Configuration — fail before anything is spent.
-        token, token_source = await resolve_apify_token(db)
-        if not token:
-            raise ScrapeFailure(APIFY_TOKEN_MISSING, stage="config")
-        if not (settings.anthropic_api_key or "").strip():
-            raise ScrapeFailure(ANTHROPIC_KEY_MISSING, stage="config")
-
-        # 2–3. Fetch.
-        gateway = build_gateway(token)
-        try:
-            loaded, failed = await _fetch_pages(db, session_id, gateway, url, max_pages)
-        except ApifyError as exc:
-            raise ScrapeFailure(str(exc), stage="fetch") from exc
-        finally:
-            await gateway.aclose()
-
-        # 4. Extract and validate, page by page.
-        accepted = []
-        rejected: list[dict] = []
-        raw_count = 0
-        truncated = False
-        for page in loaded:
-            text = page.text.strip()
-            if not text:
-                continue
-            if len(text) > MAX_EXTRACTION_CHARS:
-                truncated = True
-                log.warning(
-                    "Page %s has %d characters; only the first %d are extracted",
-                    page.url, len(text), MAX_EXTRACTION_CHARS,
-                )
-                text = text[:MAX_EXTRACTION_CHARS]
-            try:
-                raw_jobs = await extraction.extract_jobs(
-                    page_url=page.loaded_url or page.url or url,
-                    page_text=text,
-                    system_prompt=system_prompt,
-                )
-            except extraction.ExtractionError as exc:
-                raise ScrapeFailure(str(exc), stage="extract") from exc
-            raw_count += len(raw_jobs)
-            report = extraction.validate_jobs(raw_jobs)
-            accepted.extend(report.accepted)
-            rejected.extend(report.rejected)
-
-        # 5. Persist and close.
-        new_count = await _store_new_jobs(db, target, target_id, accepted)
-
-        now = utcnow()
-        job_count = await db.job_postings.count_documents({"target_id": target_id})
-        await db.scrape_targets.update_one(
-            {"_id": ObjectId(target_id)},
-            {
-                "$set": {
-                    "last_scraped_at": now,
-                    "status": "completed",
-                    "last_error": None,
-                    "job_count": job_count,
-                },
-                "$inc": {"scrape_count": 1},
-            },
+        async with asyncio.timeout(deadline):
+            await _scrape(
+                db, target, target_id, claim_id, session_id, progress,
+                system_prompt=system_prompt, max_pages=max_pages,
+            )
+    except TimeoutError:
+        await asyncio.shield(_abort_quietly(progress))
+        message = f"The scrape did not finish within its {deadline:g}s limit and was stopped."
+        log.warning("Scrape of target %s: %s", target_id, message)
+        await asyncio.shield(_record_failure(db, target_id, claim_id, session_id, message, "timeout"))
+    except asyncio.CancelledError:
+        # The backend is shutting down (or this run lost its claim). Leave
+        # nothing running and nothing marked as running, then let the
+        # cancellation proceed.
+        await asyncio.shield(_abort_quietly(progress))
+        message = "Interrupted: the backend stopped while this scrape was running."
+        log.warning("Scrape of target %s: %s", target_id, message)
+        await asyncio.shield(
+            _record_failure(db, target_id, claim_id, session_id, message, "interrupted")
         )
-        await db.agent_sessions.update_one(
-            {"_id": session_id},
-            {
-                "$set": {
-                    "completed_at": now,
-                    "status": "completed",
-                    "jobs_found": len(accepted),
-                    "new_jobs": new_count,
-                    "jobs_extracted": raw_count,
-                    "jobs_rejected": len(rejected),
-                    "rejections": rejected[:MAX_STORED_REJECTIONS],
-                    "pages_loaded": len(loaded),
-                    "pages_failed": len(failed),
-                    "text_truncated": truncated,
-                    "token_source": token_source,
-                }
-            },
-        )
-
+        raise
+    except ScrapeFailure as exc:
+        log.warning("Scrape of target %s failed (%s): %s", target_id, exc.stage, exc)
+        await _record_failure(db, target_id, claim_id, session_id, str(exc), exc.stage)
     except Exception as exc:
-        if isinstance(exc, ScrapeFailure):
-            message, stage = str(exc), exc.stage
-            log.warning("Scrape of target %s failed (%s): %s", target_id, stage, message)
-        else:
-            message, stage = f"Unexpected error: {type(exc).__name__}: {exc}", "internal"
-            log.exception("Scrape of target %s crashed", target_id)
+        log.exception("Scrape of target %s crashed", target_id)
+        message = f"Unexpected error: {type(exc).__name__}: {exc}"
+        await _record_failure(db, target_id, claim_id, session_id, message, "internal")
+    finally:
+        if progress.gateway is not None:
+            try:
+                await asyncio.shield(progress.gateway.aclose())
+            except Exception:
+                log.debug("Closing the Apify client failed", exc_info=True)
 
-        now = utcnow()
-        await db.scrape_targets.update_one(
-            {"_id": ObjectId(target_id)},
-            {
-                "$set": {
-                    "status": "error",
-                    # One line for the target list; the session keeps the detail.
-                    "last_error": message.splitlines()[0],
-                    "last_scraped_at": now,
-                }
-            },
+
+async def _scrape(
+    db,
+    target: dict,
+    target_id: str,
+    claim_id: str,
+    session_id,
+    progress: _Progress,
+    *,
+    system_prompt: str,
+    max_pages: int,
+) -> None:
+    url: str = target["url"]
+
+    # 1. Configuration — fail before anything is spent.
+    token, token_source = await resolve_apify_token(db)
+    if not token:
+        raise ScrapeFailure(APIFY_TOKEN_MISSING, stage="config")
+    if not (settings.anthropic_api_key or "").strip():
+        raise ScrapeFailure(ANTHROPIC_KEY_MISSING, stage="config")
+
+    # 2–3. Fetch.
+    progress.gateway = build_gateway(token)
+    try:
+        loaded, failed = await _fetch_pages(db, session_id, progress, url, max_pages)
+    except ApifyError as exc:
+        raise ScrapeFailure(str(exc), stage="fetch") from exc
+
+    # 4. Extract and validate, page by page.
+    accepted = []
+    rejected: list[dict] = []
+    raw_count = 0
+    truncated = False
+    for page in loaded:
+        text = page.text.strip()
+        if not text:
+            continue
+        if len(text) > MAX_EXTRACTION_CHARS:
+            truncated = True
+            log.warning(
+                "Page %s has %d characters; only the first %d are extracted",
+                page.url, len(text), MAX_EXTRACTION_CHARS,
+            )
+            text = text[:MAX_EXTRACTION_CHARS]
+        try:
+            raw_jobs = await extraction.extract_jobs(
+                page_url=page.loaded_url or page.url or url,
+                page_text=text,
+                system_prompt=system_prompt,
+            )
+        except extraction.ExtractionError as exc:
+            raise ScrapeFailure(str(exc), stage="extract") from exc
+        raw_count += len(raw_jobs)
+        report = extraction.validate_jobs(raw_jobs)
+        accepted.extend(report.accepted)
+        rejected.extend(report.rejected)
+
+    # 5. Persist and close — only if this run is still the target's run.
+    if not await db.scrape_targets.find_one(_owned(target_id, claim_id), {"_id": 1}):
+        raise ScrapeFailure(
+            "This run was superseded (its claim on the target was released) "
+            "before it could store results; nothing was written.",
+            stage="superseded",
         )
-        await db.agent_sessions.update_one(
-            {"_id": session_id},
-            {
-                "$set": {
-                    "completed_at": now,
-                    "status": "error",
-                    "error": message,
-                    "error_stage": stage,
-                }
+    new_count = await _store_new_jobs(db, target, target_id, accepted)
+
+    now = utcnow()
+    job_count = await db.job_postings.count_documents({"target_id": target_id})
+    await db.scrape_targets.update_one(
+        _owned(target_id, claim_id),
+        {
+            "$set": {
+                "last_scraped_at": now,
+                "status": "completed",
+                "last_error": None,
+                "job_count": job_count,
             },
-        )
+            "$inc": {"scrape_count": 1},
+            "$unset": {"run": ""},
+        },
+    )
+    await db.agent_sessions.update_one(
+        {"_id": session_id},
+        {
+            "$set": {
+                "completed_at": now,
+                "status": "completed",
+                "jobs_found": len(accepted),
+                "new_jobs": new_count,
+                "jobs_extracted": raw_count,
+                "jobs_rejected": len(rejected),
+                "rejections": rejected[:MAX_STORED_REJECTIONS],
+                "pages_loaded": len(loaded),
+                "pages_failed": len(failed),
+                "text_truncated": truncated,
+                "token_source": token_source,
+            }
+        },
+    )

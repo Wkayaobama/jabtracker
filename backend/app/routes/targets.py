@@ -4,9 +4,9 @@ from typing import Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.timeutil import utcnow
+from app.timeutil import iso, utcnow
 
 router = APIRouter(prefix="/api/targets", tags=["targets"])
 
@@ -25,6 +25,12 @@ CRON_INTERVALS = {
 # Pydantic models
 # ---------------------------------------------------------------------------
 
+# Every scheduled run costs Apify and Anthropic credit, so the interval has a
+# floor: a zero or negative value would otherwise start a scrape every tick.
+MIN_CRON_INTERVAL_MINUTES = 15
+MAX_CRON_INTERVAL_MINUTES = 60 * 24 * 90
+
+
 class ScrapeTargetCreate(BaseModel):
     url: str
     name: str
@@ -32,7 +38,9 @@ class ScrapeTargetCreate(BaseModel):
     active: bool = True
     goal: Optional[str] = ""
     cron_enabled: bool = False
-    cron_interval_minutes: int = 1440
+    cron_interval_minutes: int = Field(
+        default=1440, ge=MIN_CRON_INTERVAL_MINUTES, le=MAX_CRON_INTERVAL_MINUTES
+    )
 
 
 class ScrapeTargetUpdate(BaseModel):
@@ -42,7 +50,9 @@ class ScrapeTargetUpdate(BaseModel):
     active: Optional[bool] = None
     goal: Optional[str] = None
     cron_enabled: Optional[bool] = None
-    cron_interval_minutes: Optional[int] = None
+    cron_interval_minutes: Optional[int] = Field(
+        default=None, ge=MIN_CRON_INTERVAL_MINUTES, le=MAX_CRON_INTERVAL_MINUTES
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -54,6 +64,10 @@ def _serialize(doc: dict) -> dict:
     for field in ("created_at", "last_scraped_at", "cron_next_run"):
         if doc.get(field):
             doc[field] = doc[field].isoformat()
+    # The claim is internal bookkeeping; expose only what the UI can use.
+    run = doc.pop("run", None) or {}
+    doc["running_since"] = iso(run.get("claimed_at"))
+    doc["running_trigger"] = run.get("triggered_by")
     return doc
 
 

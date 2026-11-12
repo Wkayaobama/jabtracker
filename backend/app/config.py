@@ -71,6 +71,21 @@ class Settings(BaseSettings):
     # Memory for the run in MB. Unset uses the Actor's own default (4096).
     apify_memory_mbytes: int | None = Field(default=None, ge=128, le=32_768)
 
+    # --- Scheduling and supervision -------------------------------------
+    # How often the scheduler looks for due targets and stale runs.
+    scheduler_tick_seconds: float = Field(default=60.0, gt=0)
+    # A running scrape refreshes its claim this often...
+    scrape_heartbeat_seconds: float = Field(default=15.0, gt=0)
+    # ...and a claim not refreshed for this long is treated as abandoned (the
+    # process that held it died) and released so the target can run again.
+    scrape_stale_after_seconds: float = Field(default=90.0, gt=0)
+    # Hard limit for one scrape, start to finish.
+    scrape_deadline_seconds: float = Field(default=1800.0, gt=0)
+    # Scrapes running at once; further ones wait their turn.
+    max_concurrent_scrapes: int = Field(default=2, ge=1, le=20)
+    # On shutdown, how long to wait for running scrapes to wind down.
+    shutdown_grace_seconds: float = Field(default=10.0, ge=0)
+
     # Fernet-vault seed. Never derived from Anthropic / Apify keys so those
     # can rotate without destroying stored secrets. Generate once with:
     #   python -c "import secrets; print(secrets.token_urlsafe(32))"
