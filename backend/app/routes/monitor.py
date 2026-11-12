@@ -110,6 +110,7 @@ async def get_overview(request: Request):
     active_targets = await db.scrape_targets.count_documents({"active": True})
     total_sessions = await db.agent_sessions.count_documents({})
     completed = await db.agent_sessions.count_documents({"status": "completed"})
+    partial = await db.agent_sessions.count_documents({"status": "partial"})
     errors = await db.agent_sessions.count_documents({"status": "error"})
     total_docs = await db.documents.count_documents({})
     flagged_jobs = await db.job_postings.count_documents({"flagged": True})
@@ -135,6 +136,7 @@ async def get_overview(request: Request):
         "active_targets": active_targets,
         "total_sessions": total_sessions,
         "completed_sessions": completed,
+        "partial_sessions": partial,
         "error_sessions": errors,
         "success_rate": round(completed / total_sessions * 100, 1) if total_sessions else 0,
         "total_new_jobs_discovered": total_new,
@@ -226,6 +228,9 @@ async def get_target_perf(request: Request):
                 "completed": {
                     "$sum": {"$cond": [{"$eq": ["$status", "completed"]}, 1, 0]}
                 },
+                "partial": {
+                    "$sum": {"$cond": [{"$eq": ["$status", "partial"]}, 1, 0]}
+                },
                 "errored": {
                     "$sum": {"$cond": [{"$eq": ["$status", "error"]}, 1, 0]}
                 },
@@ -252,6 +257,7 @@ async def get_target_perf(request: Request):
                 "target_url": row.get("target_url", ""),
                 "total_sessions": row["total_sessions"],
                 "completed": row["completed"],
+                "partial": row["partial"],
                 "errored": row["errored"],
                 "jobs_found": row["jobs_found"],
                 "new_jobs": row["new_jobs"],
@@ -383,6 +389,29 @@ async def get_audit(
                         "details": {"jobs_found": found, "new_jobs": new_j},
                     }
                 )
+            elif s.get("status") == "partial":
+                found = s.get("jobs_found", 0)
+                new_j = s.get("new_jobs", 0)
+                reasons = s.get("partial_reasons") or []
+                first = reasons[0]["message"].splitlines()[0] if reasons else "see the session"
+                events.append(
+                    {
+                        "id": f"{sid}_partial",
+                        "timestamp": ts_end,
+                        "type": "scrape_partial",
+                        "severity": "warning",
+                        "target": tname,
+                        "message": (
+                            f"Scan incomplete — {found} job{'s' if found != 1 else ''} found, "
+                            f"{new_j} new. {first}"
+                        ),
+                        "details": {
+                            "jobs_found": found,
+                            "new_jobs": new_j,
+                            "reasons": [r.get("message", "") for r in reasons],
+                        },
+                    }
+                )
             elif s.get("status") == "error":
                 events.append(
                     {
@@ -460,10 +489,14 @@ async def get_system(request: Request):
                 }
             )
 
+    usage = await request.app.state.scrapes.usage_last_24h() if mongo == "ok" else None
+
     healthy = mongo == "ok" and scheduler["status"] == "ok"
     return {
         "status": "ok" if healthy else "degraded",
         "mongo": mongo,
         "scheduler": scheduler,
         "scrapes": {**request.app.state.scrapes.status(), "targets": running},
+        # Spend over the last 24 hours against the daily budgets.
+        "usage": usage,
     }

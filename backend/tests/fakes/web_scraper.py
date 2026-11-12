@@ -18,7 +18,9 @@ Actor's published README / source (github.com/apify/actor-scraper):
   messages in ``#debug.errorMessages`` — and the run still ends SUCCEEDED.
 * ``maxPagesPerCrawl`` bounds the pages loaded and ``maxResultsPerCrawl`` the
   records stored. Requests added with ``context.enqueueRequest`` are
-  de-duplicated by URL.
+  de-duplicated by URL and carry their ``userData`` to the page function.
+* ``context.globalStore`` is one store for the whole run, shared by every
+  page function invocation.
 * Responses with status 401/403/429 are treated as blocked and >=500 as
   errors (Crawlee's defaults); other statuses reach the page function.
 
@@ -47,7 +49,12 @@ _WAIT_UNTIL = {
 # way the Actor does: errors are captured and reported, not thrown across.
 _RUNNER = """
 async ({ source, request, response, customData, input, env }) => {
-    const globalStore = new Map();
+    // The store lives outside the page (in the Actor's Node process), which
+    // is what lets page function invocations share state across pages.
+    const stored = async (key) => {
+        const raw = await window.__ws_store_get(String(key));
+        return raw === null ? undefined : JSON.parse(raw);
+    };
     const context = {
         input,
         env,
@@ -55,11 +62,10 @@ async ({ source, request, response, customData, input, env }) => {
         request,
         response,
         globalStore: {
-            get: async (k) => globalStore.get(k),
-            set: async (k, v) => { globalStore.set(k, v); },
-            has: async (k) => globalStore.has(k),
-            delete: async (k) => globalStore.delete(k),
-            size: async () => globalStore.size,
+            get: stored,
+            set: async (k, v) => { await window.__ws_store_set(String(k), JSON.stringify(v)); },
+            has: async (k) => (await stored(k)) !== undefined,
+            delete: async (k) => { await window.__ws_store_set(String(k), null); },
         },
         log: {
             debug: (...a) => window.__ws_log('debug', a.map(String).join(' ')),
@@ -160,6 +166,13 @@ class WebScraperEmulator:
         seen: set[str] = set()
         log: list[str] = []
         key_values: dict[str, str] = {}
+        global_store: dict[str, str] = {}  # shared by every page of the crawl
+
+        def store_set(key: str, value: str | None) -> None:
+            if value is None:
+                global_store.pop(key, None)
+            else:
+                global_store[key] = value
 
         def add(request: _Request) -> None:
             if request.unique_key not in seen:
@@ -193,6 +206,8 @@ class WebScraperEmulator:
                         await page.expose_function("__ws_log", lambda level, msg: log.append(f"{level.upper()} {msg}"))
                         await page.expose_function("__ws_get_value", lambda key: key_values.get(key, "null"))
                         await page.expose_function("__ws_set_value", lambda key, value: key_values.__setitem__(key, value))
+                        await page.expose_function("__ws_store_get", lambda key: global_store.get(key))
+                        await page.expose_function("__ws_store_set", store_set)
 
                         def enqueue(request_json: str, _options_json: str, parent=request) -> None:
                             options = json.loads(request_json)

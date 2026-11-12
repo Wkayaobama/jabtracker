@@ -78,8 +78,64 @@ Configuration lives in `.env` at the repo root.
 | `BACKEND_PORT` | Host port the backend binds to. | No (defaults to `8000`) |
 | `BIND_ADDRESS` | Host address the two ports are published on. | No (defaults to `127.0.0.1`) |
 | `CORS_ALLOWED_ORIGINS` | Extra browser origins allowed to call the API, comma-separated. Wildcards are rejected. | No (defaults to none) |
+| `MAX_PAGES_PER_SCRAPE`, `MAX_EXTRACTION_CALLS_PER_SCRAPE`, `DAILY_PAGE_BUDGET`, `DAILY_EXTRACTION_CALL_BUDGET`, `EXTRACTION_CHUNK_CHARS`, `APIFY_RUN_TIMEOUT_SECS` | Crawl and spending limits — see [What gets collected](#what-gets-collected). | No |
 
 The app talks directly to `api.anthropic.com` — there is no LLM gateway, no proxy.
+
+---
+
+## What gets collected
+
+Each target declares what kind of board it is (**URL Manager → Add URL →
+What to collect**):
+
+| Target type | What a scan loads |
+|---|---|
+| **Single page** (default) | Only the target's URL. Right for boards that show every opening on one page. |
+| **Paginated listing** | The URL, then the page its "next" link points to, and so on — up to *Listing pages, at most* (default 10). The link is found by `rel="next"` or a label such as "Next", "Older", "›"; if a site marks it differently, give its CSS selector. Pagination never leaves the site it started on. |
+
+Either type can also **open each posting's own page** for the full text: set a
+URL pattern such as `https://jobs.example.com/jobs/*` (`*` matches within one
+path segment, `**` across several) and a maximum number of posting pages
+(default 25). Postings are still collected from the listing if their page is
+not opened.
+
+Not supported: boards behind a login or CAPTCHA, "load more" buttons that have
+to be clicked, and listings inside a cross-origin iframe.
+
+**Every stored job keeps its source.** `url` is the posting's own address —
+taken from the link on the page, never from the model's wording — and
+`source_url` is the page the record was actually read from.
+
+**Long pages are read whole.** Page text longer than
+`EXTRACTION_CHUNK_CHARS` (default 20,000) is read in several overlapping
+requests instead of being cut off.
+
+### Limits, and what happens when one is reached
+
+| Limit | Default | Setting |
+|---|---|---|
+| Listing pages per scan | 10 | per target |
+| Posting pages per scan | 25 | per target |
+| Pages per scan, all kinds | 60 | `MAX_PAGES_PER_SCRAPE` (caps the two above) |
+| Claude requests per scan | 40 | `MAX_EXTRACTION_CALLS_PER_SCRAPE` |
+| Apify run time per scan | 600 s | `APIFY_RUN_TIMEOUT_SECS` |
+| Pages per rolling 24 hours, all targets | 2000 | `DAILY_PAGE_BUDGET` (0 = no budget) |
+| Claude requests per rolling 24 hours | 1000 | `DAILY_EXTRACTION_CALL_BUDGET` (0 = no budget) |
+
+A scan ends in one of three states:
+
+- **Done** — everything the target covers was loaded and read.
+- **Partial** — jobs were stored, but something was left out: a limit above was
+  reached, a page failed to load, or part of a page could not be read. The
+  target shows the first reason and the session lists all of them (for
+  example *"Stopped after 10 listing page(s); the listing continues at …"*).
+- **Error** — nothing usable; the session says what failed and what to check.
+
+Once a 24-hour budget is used up, **Scan** answers `429` with the numbers,
+scheduled scans wait (they stay due and start when the window frees budget),
+and the **Monitor** tab shows the usage. A scan that is already running is
+allowed to finish.
 
 ---
 

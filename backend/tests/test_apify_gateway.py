@@ -20,6 +20,7 @@ from app.scraping.apify_gateway import (
 )
 from tests.fakes.apify_platform import VALID_TOKEN, FakeApifyPlatform, ScriptedRun
 from tests.fakes.gateway import failed_page, ok_page
+from tests.helpers import plan
 
 SCHEMA = json.loads(
     (Path(__file__).parent / "fixtures" / "web_scraper_input_fields.json").read_text()
@@ -48,7 +49,9 @@ def test_actor_input_uses_only_real_input_fields_with_the_right_types():
     """`maxItems` and `maxRequestsPerCrawl` — what the code used to send — are
     not Web Scraper fields; the platform ignored them, so the page cap did
     nothing."""
-    actor_input = build_actor_input("https://jobs.example.com/careers", max_pages=7)
+    actor_input = build_actor_input(
+        plan("https://jobs.example.com/careers", target_type="paginated", max_pages=7)
+    )
 
     unknown = set(actor_input) - set(SCHEMA["fields"])
     assert not unknown, f"not in the Web Scraper input schema: {sorted(unknown)}"
@@ -61,9 +64,17 @@ def test_actor_input_uses_only_real_input_fields_with_the_right_types():
     assert "maxItems" not in actor_input and "maxRequestsPerCrawl" not in actor_input
     assert actor_input["maxPagesPerCrawl"] == 7
     assert actor_input["maxResultsPerCrawl"] == 7
-    assert actor_input["startUrls"] == [{"url": "https://jobs.example.com/careers"}]
+    assert actor_input["startUrls"] == [
+        {"url": "https://jobs.example.com/careers", "userData": {"kind": "listing", "pageNo": 1}}
+    ]
     assert actor_input["pageFunction"] == PAGE_FUNCTION
-    assert actor_input["linkSelector"] == ""  # documented way to load only the start URLs
+    # The Actor follows no links by itself; the page function queues exactly
+    # what the plan (in customData) allows.
+    assert actor_input["linkSelector"] == ""
+    assert actor_input["customData"] == {
+        "followPagination": True, "maxListingPages": 7, "nextPageSelector": "",
+        "detailUrlPattern": "", "maxDetailPages": 0,
+    }
 
 
 def test_the_schema_snapshot_itself_rejects_the_old_field_names():
@@ -79,7 +90,7 @@ def test_the_schema_snapshot_itself_rejects_the_old_field_names():
 async def test_start_sends_the_input_to_web_scraper_with_run_limits(platform):
     platform.script(ScriptedRun(items=[ok_page("https://x.example", "text")]))
     gateway = gateway_for(platform)
-    actor_input = build_actor_input("https://x.example", max_pages=3)
+    actor_input = build_actor_input(plan("https://x.example"))
 
     run = await gateway.start_web_scraper(actor_input, timeout_secs=120, memory_mbytes=2048)
 
@@ -101,7 +112,7 @@ async def test_wait_reports_the_terminal_status(platform):
         ("ABORTED", "Actor run was aborted"),
     ]:
         platform.script(ScriptedRun(status=status, status_message=message, duration=0.05))
-        started = await gateway.start_web_scraper(build_actor_input("https://x.example", max_pages=1), timeout_secs=60)
+        started = await gateway.start_web_scraper(build_actor_input(plan("https://x.example")), timeout_secs=60)
         finished = await gateway.wait_for_finish(started.id, wait_secs=10)
         assert finished.status == status and finished.finished
         assert finished.succeeded is (status == "SUCCEEDED")
@@ -112,7 +123,7 @@ async def test_wait_reports_the_terminal_status(platform):
 async def test_wait_gives_up_on_a_run_that_does_not_finish_and_it_can_be_aborted(platform):
     platform.script(ScriptedRun(hang=True))
     gateway = gateway_for(platform)
-    started = await gateway.start_web_scraper(build_actor_input("https://x.example", max_pages=1), timeout_secs=60)
+    started = await gateway.start_web_scraper(build_actor_input(plan("https://x.example")), timeout_secs=60)
 
     still_running = await gateway.wait_for_finish(started.id, wait_secs=1)
     assert still_running.status == "RUNNING" and not still_running.finished
@@ -134,7 +145,7 @@ async def test_page_records_distinguish_results_from_failed_pages(platform):
         )
     )
     gateway = gateway_for(platform)
-    run = await gateway.start_web_scraper(build_actor_input("https://x.example/a", max_pages=5), timeout_secs=60)
+    run = await gateway.start_web_scraper(build_actor_input(plan("https://x.example/a")), timeout_secs=60)
     run = await gateway.wait_for_finish(run.id, wait_secs=5)
 
     records = await gateway.page_records(run.dataset_id, limit=10)
@@ -153,7 +164,7 @@ async def test_page_records_distinguish_results_from_failed_pages(platform):
 async def test_log_tail_returns_the_end_of_the_log_and_never_raises(platform):
     platform.script(ScriptedRun(status="FAILED", log="line 1\n" + "x" * 3000 + "\nERROR out of memory"))
     gateway = gateway_for(platform)
-    run = await gateway.start_web_scraper(build_actor_input("https://x.example", max_pages=1), timeout_secs=60)
+    run = await gateway.start_web_scraper(build_actor_input(plan("https://x.example")), timeout_secs=60)
     await gateway.wait_for_finish(run.id, wait_secs=5)
 
     tail = await gateway.log_tail(run.id, max_chars=200)
@@ -168,7 +179,7 @@ async def test_log_tail_returns_the_end_of_the_log_and_never_raises(platform):
 async def test_invalid_token_says_which_setting_to_check(platform):
     gateway = gateway_for(platform, token="apify_api_WRONG")
     with pytest.raises(ApifyError) as excinfo:
-        await gateway.start_web_scraper(build_actor_input("https://x.example", max_pages=1), timeout_secs=60)
+        await gateway.start_web_scraper(build_actor_input(plan("https://x.example")), timeout_secs=60)
     message = str(excinfo.value)
     assert "401" in message and "APIFY_TOKEN" in message
     assert "apify_api_WRONG" not in message  # never echo the credential
@@ -190,7 +201,7 @@ async def test_api_refusals_keep_apifys_reason(platform, failure, expected):
     platform.fail_start_with = failure
     with pytest.raises(ApifyError) as excinfo:
         await gateway_for(platform).start_web_scraper(
-            build_actor_input("https://x.example", max_pages=1), timeout_secs=60
+            build_actor_input(plan("https://x.example")), timeout_secs=60
         )
     for fragment in expected:
         assert fragment in str(excinfo.value)
@@ -198,7 +209,7 @@ async def test_api_refusals_keep_apifys_reason(platform, failure, expected):
 
 async def test_input_with_unknown_fields_would_be_caught_by_the_test_platform(platform):
     """Demonstrates the strictness that keeps misspelt limits out."""
-    actor_input = build_actor_input("https://x.example", max_pages=1)
+    actor_input = build_actor_input(plan("https://x.example"))
     actor_input["maxItems"] = 50
     with pytest.raises(ApifyError, match="input.maxItems is not allowed"):
         await gateway_for(platform).start_web_scraper(actor_input, timeout_secs=60)
@@ -207,7 +218,7 @@ async def test_input_with_unknown_fields_would_be_caught_by_the_test_platform(pl
 async def test_unreachable_api_is_reported_as_a_network_problem():
     gateway = ApifyGateway(VALID_TOKEN, api_url="http://127.0.0.1:1", max_retries=1, min_delay_between_retries_millis=1)
     with pytest.raises(ApifyError, match="Could not reach the Apify API"):
-        await gateway.start_web_scraper(build_actor_input("https://x.example", max_pages=1), timeout_secs=60)
+        await gateway.start_web_scraper(build_actor_input(plan("https://x.example")), timeout_secs=60)
 
 
 # ---------------------------------------------------------------------------

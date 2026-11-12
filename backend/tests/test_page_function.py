@@ -17,7 +17,7 @@ import pytest
 
 from app.scraping.apify_gateway import PAGE_FUNCTION, build_actor_input
 from tests.fakes.job_site import DECOY_HIDDEN, DECOY_SCRIPT, JOBS
-from tests.fakes.web_scraper import WebScraperEmulator
+from tests.helpers import plan
 
 # https://apify.com/apify/web-scraper#page-function — "Properties of the
 # context object". jQuery is present only when the injectJQuery input is on.
@@ -66,7 +66,7 @@ def test_page_function_only_uses_documented_context_properties():
 
 
 def test_page_function_does_not_need_jquery_when_it_is_not_injected():
-    actor_input = build_actor_input("https://jobs.example.com", max_pages=1)
+    actor_input = build_actor_input(plan("https://jobs.example.com"))
     if "jQuery" in context_properties_used(PAGE_FUNCTION):
         assert actor_input["injectJQuery"] is True
     else:
@@ -92,19 +92,10 @@ def test_page_function_is_a_single_function_expression():
 # Executed in a real browser
 # ---------------------------------------------------------------------------
 
-@pytest.fixture
-async def web_scraper():
-    emulator = await WebScraperEmulator().start()
-    try:
-        yield emulator
-    finally:
-        await emulator.stop()
-
-
 @pytest.mark.browser
 async def test_page_function_captures_the_rendered_page(web_scraper, job_site):
     url = job_site.url("/careers")
-    result = await web_scraper.crawl(build_actor_input(url, max_pages=1))
+    result = await web_scraper.crawl(build_actor_input(plan(url)))
 
     assert len(result.items) == 1
     record = result.items[0]
@@ -119,9 +110,17 @@ async def test_page_function_captures_the_rendered_page(web_scraper, job_site):
     # Rendered text only: hidden elements and script source are not postings.
     assert DECOY_HIDDEN not in text
     assert DECOY_SCRIPT not in text
-    # Block elements are separated, so each field sits on its own line.
-    assert "Senior Backend Engineer\n" in text
-    assert any("Captured" in line for line in result.log)
+    # Block elements are separated, so each field sits on its own line, and a
+    # linked title carries the number of its link.
+    lines = text.splitlines()
+    title_line = next(line for line in lines if line.startswith("Senior Backend Engineer"))
+    marker = re.fullmatch(r"Senior Backend Engineer \[L(\d+)\]", title_line)
+    assert marker, title_line
+    links = {link["ref"]: link["url"] for link in record["links"]}
+    assert links[int(marker.group(1))] == job_site.url("/jobs/1001")
+    assert "Acme Corp | Berlin, Germany | €80k–€100k | Posted 2026-11-01" in lines
+    assert record["kind"] == "listing" and record["pageNo"] == 1 and record["enqueued"] == []
+    assert any("listing page" in line and "characters" in line for line in result.log)
 
 
 @pytest.mark.browser
@@ -129,7 +128,7 @@ async def test_the_original_page_function_fails_in_this_harness(web_scraper, job
     """The guard guards: the shipped bug reproduces here the way the Actor's
     source says it behaves — every page errors after its retries, the crawl
     still finishes, and no text comes back."""
-    actor_input = build_actor_input(job_site.url("/careers"), max_pages=1)
+    actor_input = build_actor_input(plan(job_site.url("/careers")))
     actor_input["pageFunction"] = ORIGINAL_BROKEN_PAGE_FUNCTION
 
     result = await web_scraper.crawl(actor_input)
@@ -144,11 +143,11 @@ async def test_the_original_page_function_fails_in_this_harness(web_scraper, job
 
 @pytest.mark.browser
 async def test_emulator_reports_blocked_and_missing_pages_like_the_actor(web_scraper, job_site):
-    blocked = await web_scraper.crawl(build_actor_input(job_site.url("/forbidden"), max_pages=1))
+    blocked = await web_scraper.crawl(build_actor_input(plan(job_site.url("/forbidden"))))
     assert blocked.items[0]["#error"] is True
     assert "403" in blocked.items[0]["#debug"]["errorMessages"][0]
 
     # A 404 page still renders, so the page function runs; the status is in #debug.
-    missing = await web_scraper.crawl(build_actor_input(job_site.url("/missing"), max_pages=1))
+    missing = await web_scraper.crawl(build_actor_input(plan(job_site.url("/missing"))))
     assert missing.items[0]["#error"] is False
     assert missing.items[0]["#debug"]["statusCode"] == 404

@@ -370,8 +370,8 @@ async def test_anonymous_cannot_trigger_paid_operations(app, client, db, monkeyp
     monkeypatch.setattr("app.scraping.pipeline.run_scrape", spy_scrape)
     monkeypatch.setattr("app.routes.documents.stream_chat", spy_stream_chat)
 
-    run_one = await client.post(f"/api/scraper/run/{target_id}", json={"max_items": 500})
-    run_all = await client.post("/api/scraper/run-all", json={"max_items": 500})
+    run_one = await client.post(f"/api/scraper/run/{target_id}")
+    run_all = await client.post("/api/scraper/run-all")
     chat = await client.post(
         "/api/documents/chat",
         json={"doc_id": doc_id, "job_id": OID, "message": "hi", "history": []},
@@ -384,13 +384,11 @@ async def test_anonymous_cannot_trigger_paid_operations(app, client, db, monkeyp
     assert await db.agent_sessions.count_documents({}) == 0
 
     # Positive control: with the token the same request does start work.
-    started = await client.post(
-        f"/api/scraper/run/{target_id}", headers=AUTH, json={"max_items": 5}
-    )
+    started = await client.post(f"/api/scraper/run/{target_id}", headers=AUTH)
     assert started.status_code == 200
     await app.state.scrapes.wait_idle()
     assert [name for name, _ in calls] == ["scrape"]
-    assert calls[0][1]["max_pages"] == 5 and calls[0][1]["triggered_by"] == "manual"
+    assert calls[0][1]["triggered_by"] == "manual"
 
 
 async def test_anonymous_cannot_change_configuration_or_data(client, db):

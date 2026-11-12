@@ -16,7 +16,7 @@ import pytest
 from playwright.async_api import async_playwright, expect
 
 from tests.conftest import API_TOKEN, TEST_MONGO_URL
-from tests.fakes.job_site import JOBS
+from tests.fakes.job_site import BOARD_JOBS, JOBS, full_description
 from tests.fakes.live_site import FRONTEND_DIST, LiveSite
 
 pytestmark = [pytest.mark.browser, pytest.mark.ui]
@@ -152,6 +152,80 @@ async def test_failed_scan_is_shown_to_the_operator_with_its_reason(
     await session.click()  # expand the row for the full error
     await expect(session.locator("p.whitespace-pre-wrap")).to_contain_text("403")
     await expect(session.get_by_role("link", name="Open in Apify console")).to_be_visible()
+
+
+async def test_paginated_board_with_limits_through_the_ui(
+    page, live_site, db, job_site, apify_platform, anthropic_api
+):
+    """The operator declares the board paginated, with posting pages, and sets
+    limits low enough to be reached: the UI must say the result is partial,
+    and why, rather than "Done"."""
+    apify_platform.execute_runs_in_browser()
+    await unlock(page, live_site)
+
+    await tab(page, "URL Manager").click()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Northwind")
+    await page.fill("#f-url", job_site.url("/jobs?page=1"))
+    await page.get_by_role("radio", name="Paginated listing").click()
+    await page.fill("#f-max-pages", "2")
+    await page.fill("#f-pattern", job_site.url("/jobs/*"))
+    await page.fill("#f-max-detail", "3")
+    await page.get_by_role("button", name="Add Target").click()
+
+    card = page.locator("div.rounded-xl", has_text="Northwind").last
+    await expect(card.get_by_text("Paginated listing, up to 2 pages · opens up to 3 posting pages")).to_be_visible()
+    stored = await db.scrape_targets.find_one({"name": "Northwind"})
+    assert (stored["target_type"], stored["max_pages"], stored["max_detail_pages"]) == ("paginated", 2, 3)
+
+    await card.get_by_title("Scan now").click()
+    await expect(card.get_by_text("Partial", exact=True)).to_be_visible(timeout=90_000)
+    await expect(card.get_by_text("Partial result: Stopped after 2 listing page(s)")).to_be_visible()
+    await expect(card.get_by_text("8 jobs")).to_be_visible()
+
+    # The session explains everything that was left out.
+    await tab(page, "Sessions").click()
+    session = page.locator("div.rounded-xl", has_text="Northwind").first
+    await expect(session.get_by_text("Partial", exact=True)).to_be_visible()
+    await expect(session.get_by_text("+8 new")).to_be_visible()
+    await session.click()
+    await expect(session.get_by_text("Incomplete — what was left out")).to_be_visible()
+    reasons = session.locator("li")
+    await expect(
+        reasons.filter(has_text=f"the listing continues at {job_site.url('/jobs?page=3')}")
+    ).to_be_visible()
+    await expect(reasons.filter(has_text="5 more matching link(s) were not opened")).to_be_visible()
+    await expect(session.get_by_text("Pages read (5)")).to_be_visible()
+
+    # Postings link to their own pages, and say where they were read from.
+    await tab(page, "Job Feed").click()
+    first = BOARD_JOBS[0]
+    posting = page.locator("div.rounded-xl", has=page.get_by_role("heading", name=first.title))
+    await expect(posting.get_by_text(full_description(first)[:60])).to_be_visible()
+    open_link = posting.locator(f'a[href="{job_site.url(f"/jobs/{first.id}")}"]')
+    await expect(open_link.first).to_be_visible()
+    await expect(posting.get_by_role("link", name="Northwind")).to_have_attribute(
+        "href", job_site.url(f"/jobs/{first.id}")
+    )
+
+    # The monitor shows what the scan used.
+    await tab(page, "Monitor").click()
+    await expect(page.get_by_text("Last 24 hours: 5 of 2000 pages loaded")).to_be_visible()
+
+    assert page.failed_api_calls == []
+
+
+async def test_a_bad_posting_pattern_is_refused_in_the_form(page, live_site, db, job_site):
+    await unlock(page, live_site)
+    await tab(page, "URL Manager").click()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Typo Board")
+    await page.fill("#f-url", job_site.url("/careers"))
+    await page.fill("#f-pattern", "/jobs/*")
+    await page.get_by_role("button", name="Add Target").click()
+
+    await expect(page.get_by_text("The posting URL pattern must be a full URL glob")).to_be_visible()
+    assert await db.scrape_targets.count_documents({}) == 0
 
 
 async def test_scheduled_target_is_scanned_without_any_click(

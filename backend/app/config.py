@@ -71,6 +71,23 @@ class Settings(BaseSettings):
     # Memory for the run in MB. Unset uses the Actor's own default (4096).
     apify_memory_mbytes: int | None = Field(default=None, ge=128, le=32_768)
 
+    # --- Crawl and spending limits ---------------------------------------
+    # Hitting any of these ends a scrape as "partial" with the reason shown;
+    # nothing is cut off silently.
+    #
+    # Pages (listing + posting pages) one scrape may load, whatever its
+    # target asks for.
+    max_pages_per_scrape: int = Field(default=60, ge=1, le=2000)
+    # Characters of page text sent to Claude per request. Longer pages are
+    # read in several requests.
+    extraction_chunk_chars: int = Field(default=20_000, ge=2_000, le=200_000)
+    # Claude requests one scrape may make.
+    max_extraction_calls_per_scrape: int = Field(default=40, ge=1, le=2000)
+    # Rolling 24-hour budgets across all targets. New scrapes are refused
+    # (and scheduled ones wait) once a budget is used up. 0 = no budget.
+    daily_page_budget: int = Field(default=2000, ge=0)
+    daily_extraction_call_budget: int = Field(default=1000, ge=0)
+
     # --- Scheduling and supervision -------------------------------------
     # How often the scheduler looks for due targets and stale runs.
     scheduler_tick_seconds: float = Field(default=60.0, gt=0)

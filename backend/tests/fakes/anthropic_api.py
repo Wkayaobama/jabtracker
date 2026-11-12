@@ -44,8 +44,24 @@ def page_text_of(request_body: dict[str, Any]) -> str:
     return match.group(1) if match else ""
 
 
-def read_fixture_postings(text: str) -> list[dict[str, Any]]:
-    """Parse the fixture job-card format out of rendered page text."""
+_LINK_MARKER = re.compile(r"\s*\[L(\d+)\]\s*$")
+
+
+def is_posting_page_request(request_body: dict[str, Any]) -> bool:
+    """Was the model told this is the page of a single posting?"""
+    content = request_body["messages"][0]["content"]
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content)
+    return "the page of a single job posting" in content
+
+
+def read_fixture_postings(text: str, *, first_only: bool = False) -> list[dict[str, Any]]:
+    """Parse the fixture job-card format out of rendered page text.
+
+    A link marker after a title (``Title [L7]``) becomes ``link_ref: 7``.
+    Cards cut off by the edge of the text (no title line) are skipped, as the
+    instructions ask a real model to do.
+    """
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     jobs = []
     for index, line in enumerate(lines):
@@ -53,26 +69,34 @@ def read_fixture_postings(text: str) -> list[dict[str, Any]]:
         if not meta or index == 0:
             continue
         title = lines[index - 1]
+        link_ref = None
+        marker = _LINK_MARKER.search(title)
+        if marker:
+            link_ref = int(marker.group(1))
+            title = title[: marker.start()]
         summary = lines[index + 1] if index + 1 < len(lines) else ""
         tags = lines[index + 2] if index + 2 < len(lines) else ""
+        tags = _LINK_MARKER.sub("", tags)
         lowered = title.lower()
         category = next(
             (name for name, hints in _CATEGORY_HINTS if any(h in lowered for h in hints)),
             "Other",
         )
-        jobs.append(
-            {
-                "title": title,
-                "company": meta["company"].strip(),
-                "location": meta["location"].strip(),
-                "salary_range": meta["salary"].strip(),
-                "posted_at": meta["posted"],
-                "description": summary,
-                "url": "",
-                "category": category,
-                "tags": [t.strip() for t in tags.split(",") if t.strip()],
-            }
-        )
+        job = {
+            "title": title,
+            "company": meta["company"].strip(),
+            "location": meta["location"].strip(),
+            "salary_range": meta["salary"].strip(),
+            "posted_at": meta["posted"],
+            "description": summary,
+            "category": category,
+            "tags": [t.strip() for t in tags.split(",") if t.strip()],
+        }
+        if link_ref is not None:
+            job["link_ref"] = link_ref
+        jobs.append(job)
+        if first_only:
+            break
     return jobs
 
 
@@ -108,7 +132,11 @@ Reader = Callable[[dict[str, Any]], dict[str, Any]]
 
 
 def fixture_reader(request_body: dict[str, Any]) -> dict[str, Any]:
-    return tool_reply(read_fixture_postings(page_text_of(request_body)))
+    return tool_reply(
+        read_fixture_postings(
+            page_text_of(request_body), first_only=is_posting_page_request(request_body)
+        )
+    )
 
 
 class FakeAnthropicAPI:

@@ -49,6 +49,13 @@ services:
       - AI_MODEL=${AI_MODEL:-claude-sonnet-4-6}
       - APIFY_TOKEN=${APIFY_TOKEN:-}
       - VAULT_SEED=${VAULT_SEED:-}
+      # Crawl and spending limits (see "What gets collected" in the README).
+      - MAX_PAGES_PER_SCRAPE=${MAX_PAGES_PER_SCRAPE:-60}
+      - MAX_EXTRACTION_CALLS_PER_SCRAPE=${MAX_EXTRACTION_CALLS_PER_SCRAPE:-40}
+      - DAILY_PAGE_BUDGET=${DAILY_PAGE_BUDGET:-2000}
+      - DAILY_EXTRACTION_CALL_BUDGET=${DAILY_EXTRACTION_CALL_BUDGET:-1000}
+      - EXTRACTION_CHUNK_CHARS=${EXTRACTION_CHUNK_CHARS:-20000}
+      - APIFY_RUN_TIMEOUT_SECS=${APIFY_RUN_TIMEOUT_SECS:-600}
     depends_on:
       mongo:
         condition: service_healthy

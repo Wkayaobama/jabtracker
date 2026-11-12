@@ -11,15 +11,22 @@ dataset records are taken from the Actor's published input schema and README
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from apify_client import ApifyClientAsync
 from apify_client._errors import ApifyApiError, ApifyClientError
 
+if TYPE_CHECKING:
+    from app.scraping.crawl_plan import CrawlPlan
+
 ACTOR_ID = "apify/web-scraper"
+
+# Pages the Actor works on at once: enough to be quick, few enough to be a
+# polite visitor and to keep the run's memory use predictable.
+MAX_CONCURRENCY = 5
 
 # https://docs.apify.com/platform/actors/running/runs-and-builds#lifecycle
 TERMINAL_STATUSES = frozenset({"SUCCEEDED", "FAILED", "TIMED-OUT", "ABORTED"})
@@ -65,21 +72,51 @@ class PageRecord:
     status_code: int | None
     failed: bool
     error_messages: tuple[str, ...] = ()
+    # "listing" or "detail" (the page of one posting).
+    kind: str = "listing"
+    page_no: int = 1
+    # Link number -> URL, for the [L12] markers in ``text``.
+    links: dict[int, str] = field(default_factory=dict)
+    links_omitted: int = 0
+    # The next listing page this page pointed at, and whether it was queued.
+    next_url: str | None = None
+    next_enqueued: bool = False
+    # Posting links found here that were not queued because of the limit.
+    detail_links_skipped: int = 0
+    # Every URL this page queued for loading.
+    enqueued: tuple[str, ...] = ()
+
+    @property
+    def source_url(self) -> str:
+        """Where this page's content actually came from."""
+        return self.loaded_url or self.url
 
 
-def build_actor_input(start_url: str, *, max_pages: int) -> dict[str, Any]:
-    """Input for one run. Every key is a field of the Actor's input schema."""
+def build_actor_input(plan: "CrawlPlan") -> dict[str, Any]:
+    """Input for one run. Every key is a field of the Actor's input schema.
+
+    The Actor itself follows no links (empty ``linkSelector``): the page
+    function queues exactly the pages the plan allows, so ``customData`` is
+    where the plan travels.
+    """
     return {
         "runMode": "PRODUCTION",
-        "startUrls": [{"url": start_url}],
+        "startUrls": [{"url": plan.start_url, "userData": {"kind": "listing", "pageNo": 1}}],
         "pageFunction": PAGE_FUNCTION,
-        # Only the start URL is loaded: an empty selector makes Web Scraper
-        # ignore the links on the page.
         "linkSelector": "",
         "injectJQuery": False,
+        "customData": {
+            "followPagination": plan.follows_pagination,
+            "maxListingPages": plan.max_listing_pages,
+            "nextPageSelector": plan.next_page_selector,
+            "detailUrlPattern": plan.detail_url_pattern if plan.follows_details else "",
+            "maxDetailPages": plan.max_detail_pages,
+        },
         "proxyConfiguration": {"useApifyProxy": True},
-        "maxPagesPerCrawl": max_pages,
-        "maxResultsPerCrawl": max_pages,
+        # The platform's own stop, in case the page function misbehaves.
+        "maxPagesPerCrawl": plan.page_budget,
+        "maxResultsPerCrawl": plan.page_budget,
+        "maxConcurrency": MAX_CONCURRENCY,
         "maxRequestRetries": 2,
         "pageLoadTimeoutSecs": 60,
         "pageFunctionTimeoutSecs": 60,
@@ -110,7 +147,39 @@ def parse_page_record(item: dict[str, Any]) -> PageRecord:
         status_code=status_code if isinstance(status_code, int) else None,
         failed=failed,
         error_messages=tuple(messages),
+        kind="detail" if item.get("kind") == "detail" else "listing",
+        page_no=_as_int(item.get("pageNo"), 1),
+        links=_parse_links(item.get("links")),
+        links_omitted=_as_int(item.get("linksOmitted"), 0),
+        next_url=str(item["nextUrl"]) if item.get("nextUrl") else None,
+        next_enqueued=bool(item.get("nextEnqueued")),
+        detail_links_skipped=_as_int(item.get("detailLinksSkipped"), 0),
+        enqueued=tuple(
+            url for url in (item.get("enqueued") if isinstance(item.get("enqueued"), list) else [])
+            if isinstance(url, str) and url
+        ),
     )
+
+
+def _as_int(value: Any, default: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def _parse_links(raw: Any) -> dict[int, str]:
+    """``[{ref, url}, ...]`` -> ``{ref: url}``, keeping only http(s) URLs."""
+    links: dict[int, str] = {}
+    if not isinstance(raw, list):
+        return links
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        ref, url = entry.get("ref"), entry.get("url")
+        if (
+            isinstance(ref, int) and not isinstance(ref, bool)
+            and isinstance(url, str) and url.lower().startswith(("http://", "https://"))
+        ):
+            links[ref] = url
+    return links
 
 
 def _to_run(data: dict[str, Any] | None) -> ActorRun:

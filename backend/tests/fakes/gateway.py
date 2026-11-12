@@ -7,10 +7,18 @@ from typing import Any
 from app.scraping.apify_gateway import ActorRun, PageRecord, parse_page_record
 
 
-def ok_page(url: str, text: str, *, title: str = "Careers") -> dict[str, Any]:
-    """A dataset record as Web Scraper stores it for a processed page."""
+def ok_page(url: str, text: str, *, title: str = "Careers", **fields: Any) -> dict[str, Any]:
+    """A dataset record as Web Scraper stores it for a processed page.
+
+    ``fields`` are the extra values the page function returns: kind, pageNo,
+    links (``[{ref, url}]``), nextUrl, nextEnqueued, detailLinksSkipped.
+    """
     return {
         "url": url, "loadedUrl": url, "title": title, "text": text,
+        "kind": "listing", "pageNo": 1, "links": [], "linksOmitted": 0,
+        "nextUrl": None, "nextEnqueued": False,
+        "detailLinksFound": 0, "detailLinksSkipped": 0,
+        **fields,
         "#error": False,
         "#debug": {"requestId": "r1", "url": url, "loadedUrl": url, "method": "GET",
                    "retryCount": 0, "errorMessages": None, "statusCode": 200},

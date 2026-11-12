@@ -51,7 +51,7 @@ async def test_successful_scrape_stores_validated_jobs(db, scrape, make_target, 
     gateway = use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
     target_id = await make_target(URL, goal="backend roles")
 
-    await scrape(target_id, max_pages=5)
+    await scrape(target_id)
     session, target, jobs = await outcome(db, target_id)
 
     assert session["status"] == "completed" and session["error"] is None
@@ -59,7 +59,9 @@ async def test_successful_scrape_stores_validated_jobs(db, scrape, make_target, 
     assert session["jobs_rejected"] == 0 and session["pages_loaded"] == 1
     assert session["apify_run_id"] == "run-1" and session["apify_run_status"] == "SUCCEEDED"
     assert session["apify_run_url"] == "https://console.apify.com/actors/runs/run-1"
-    assert session["text_truncated"] is False and session["triggered_by"] == "manual"
+    assert session["partial_reasons"] == [] and session["triggered_by"] == "manual"
+    assert session["extraction_chunks"] == 1 and session["extraction_calls"] == 1
+    assert session["input_tokens"] == 100 and session["output_tokens"] == 50
 
     assert target["status"] == "completed" and target["last_error"] is None
     assert target["job_count"] == 4 and target["scrape_count"] == 1
@@ -75,8 +77,8 @@ async def test_successful_scrape_stores_validated_jobs(db, scrape, make_target, 
     # The Actor was asked for the configured page cap, with a bounded run.
     assert gateway.closed
     started = gateway.started[0]
-    assert started["input"]["maxPagesPerCrawl"] == 5
-    assert started["input"]["startUrls"] == [{"url": URL}]
+    assert started["input"]["maxPagesPerCrawl"] == 1  # a single-page target
+    assert started["input"]["startUrls"][0]["url"] == URL
     assert started["timeout_secs"] == 600
 
     # Claude got the page text and the per-target goal.
@@ -118,7 +120,6 @@ async def test_a_page_with_no_postings_is_a_success_with_zero_jobs(db, scrape, m
     [
         ("FAILED", "Actor process exited with a non-zero code"),
         ("ABORTED", "Actor run was aborted"),
-        ("TIMED-OUT", None),
     ],
 )
 async def test_unsuccessful_actor_run_is_reported(db, scrape, make_target, use_gateway, anthropic_api, status, message):
@@ -134,13 +135,36 @@ async def test_unsuccessful_actor_run_is_reported(db, scrape, make_target, use_g
 
     assert_failed(session, target, f"ended as {status}", "run-1",
                   "https://console.apify.com/actors/runs/run-1", "ERROR browser crashed",
-                  stage="fetch")
-    if message:
-        assert message in session["error"]
-    if status == "TIMED-OUT":
-        assert "run timeout is 600s" in session["error"]
+                  message, stage="fetch")
     assert session["apify_run_status"] == status
     assert jobs == [] and anthropic_api.requests == []
+
+
+async def test_run_that_timed_out_with_nothing_is_a_failure(db, scrape, make_target, use_gateway, anthropic_api):
+    use_gateway(FakeGateway(status="TIMED-OUT", items=[]))
+    target_id = await make_target(URL)
+
+    await scrape(target_id)
+    session, target, jobs = await outcome(db, target_id)
+
+    assert_failed(session, target, "ended as TIMED-OUT", "run timeout is 600s", stage="fetch")
+    assert jobs == []
+
+
+async def test_run_that_timed_out_part_way_keeps_its_pages_as_a_partial_result(
+    db, scrape, make_target, use_gateway, anthropic_api
+):
+    use_gateway(FakeGateway(status="TIMED-OUT", items=[ok_page(URL, CAREERS_TEXT)]))
+    target_id = await make_target(URL)
+
+    await scrape(target_id)
+    session, target, jobs = await outcome(db, target_id)
+
+    assert session["status"] == "partial" and target["status"] == "partial"
+    assert [r["code"] for r in session["partial_reasons"]] == ["run_timed_out"]
+    assert "600s time limit" in session["partial_reasons"][0]["message"]
+    assert target["last_error"].startswith("Partial result: The Apify run reached its 600s")
+    assert len(jobs) == 4  # what was collected before the cut-off is kept
 
 
 async def test_a_run_that_never_finishes_is_aborted_and_reported(db, scrape, make_target, use_gateway, anthropic_api):
@@ -245,7 +269,7 @@ async def test_missing_anthropic_key_fails_before_paying_for_an_apify_run(db, sc
         (error_reply(429, "rate_limit_error", "rate limited"), ["429", "retried later"]),
         (error_reply(529, "overloaded_error", "overloaded"), ["529", "retried later"]),
         (error_reply(400, "invalid_request_error", "prompt is too long"), ["400", "prompt is too long"]),
-        (tool_reply([], stop_reason="max_tokens"), ["cut off", "incomplete"]),
+        (tool_reply([], stop_reason="max_tokens"), ["more postings than fit in one reply"]),
         (text_reply("I can't help with that.", stop_reason="refusal"), ["declined", "refusal"]),
     ],
 )
@@ -286,23 +310,25 @@ async def test_reply_without_a_tool_call_is_retried_once_then_reported(db, scrap
 # ---------------------------------------------------------------------------
 
 async def test_only_validated_records_reach_the_database(db, scrape, make_target, use_gateway, anthropic_api):
-    use_gateway(FakeGateway(items=[ok_page(URL, "irrelevant: the reply is scripted")]))
+    links = [{"ref": 1, "url": "https://jobs.example.com/jobs/1"},
+             {"ref": 2, "url": "javascript:alert(1)"}]  # the second is not a real link
+    use_gateway(FakeGateway(items=[ok_page(URL, "irrelevant: the reply is scripted", links=links)]))
     anthropic_api.script(
         tool_reply(
             [
                 {"title": "  Data   Engineer \n", "company": " Acme ", "category": "engineering",
                  "tags": ["SQL", "sql", "Python", "dbt", "Airflow", "Spark", "Kafka"],
-                 "url": "https://jobs.example.com/jobs/1", "description": "x" * 5000,
+                 "link_ref": 1, "description": "x" * 5000,
                  "unexpected_field": {"$where": "sleep(1000)"}},
                 {"title": "Sales Lead", "company": "Acme", "category": "Wizardry",
-                 "url": "javascript:alert(1)", "tags": "B2B, SaaS"},
+                 "link_ref": 2, "url": "https://model-made-this-up.example", "tags": "B2B, SaaS"},
                 {"title": "", "company": "No Title Inc", "category": "Other"},
                 {"company": "Missing Title Ltd", "category": "Other"},
                 {"title": "???", "category": "Other"},
                 {"title": {"nested": "object"}, "category": "Other"},
                 "just a string",
                 {"title": "Data Engineer", "company": "Acme", "category": "Engineering",
-                 "url": "https://jobs.example.com/jobs/1"},
+                 "link_ref": 1},
             ]
         )
     )
@@ -328,8 +354,11 @@ async def test_only_validated_records_reach_the_database(db, scrape, make_target
     assert "unexpected_field" not in data  # only known fields are stored
 
     assert sales["category"] == "Other"   # unknown category normalised
-    assert sales["url"] == ""             # non-http(s) URL dropped
+    assert sales["url"] == ""             # neither a non-http link nor a model-supplied URL
     assert sales["tags"] == ["B2B", "SaaS"]
+    assert session["links_unresolved"] == 1
+    # Both keep the page they were read from.
+    assert data["source_url"] == sales["source_url"] == URL
 
 
 async def test_malformed_tool_input_is_an_extraction_failure(db, scrape, make_target, use_gateway, anthropic_api):
@@ -364,17 +393,6 @@ async def test_unexpected_crash_is_recorded_as_an_error(db, scrape, make_target,
     session, target, _ = await outcome(db, target_id)
 
     assert_failed(session, target, "Unexpected error", "KeyError", stage="internal")
-
-
-async def test_long_pages_are_flagged_when_text_is_cut(db, scrape, make_target, use_gateway, anthropic_api):
-    long_text = CAREERS_TEXT + "\n\n" + ("filler line\n" * 3000)
-    use_gateway(FakeGateway(items=[ok_page(URL, long_text)]))
-    target_id = await make_target(URL)
-
-    await scrape(target_id)
-    session, _, _ = await outcome(db, target_id)
-
-    assert session["status"] == "completed" and session["text_truncated"] is True
 
 
 async def test_unknown_target_is_refused(db, scrapes):

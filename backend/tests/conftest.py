@@ -28,18 +28,15 @@ def app_settings(monkeypatch):
     """Known configuration for every test, independent of the host's .env."""
     from app.config import settings
 
+    # Every setting is put back after the test, so a test may simply assign
+    # to one (``app_settings.max_pages_per_scrape = 3``).
+    for name in type(settings).model_fields:
+        monkeypatch.setattr(settings, name, getattr(settings, name))
     monkeypatch.setattr(settings, "api_token", API_TOKEN)
     monkeypatch.setattr(settings, "vault_seed", VAULT_SEED)
     monkeypatch.setattr(settings, "cors_allowed_origins", "")
     monkeypatch.setattr(settings, "apify_token", "")
     monkeypatch.setattr(settings, "anthropic_api_key", "")
-    for name in (
-        "scheduler_tick_seconds", "scrape_heartbeat_seconds", "scrape_stale_after_seconds",
-        "scrape_deadline_seconds", "max_concurrent_scrapes", "shutdown_grace_seconds",
-        "apify_run_timeout_secs", "apify_memory_mbytes", "mongo_url", "mongo_db",
-        "mongo_startup_timeout_seconds", "ai_model",
-    ):
-        monkeypatch.setattr(settings, name, getattr(settings, name))  # restored after the test
     return settings
 
 
@@ -78,7 +75,7 @@ async def scrapes(db, app_settings):
 @pytest_asyncio.fixture
 async def scrape(scrapes):
     """Start a scrape the way the app does and wait for it to end:
-    ``await scrape(target_id, max_pages=5)``."""
+    ``await scrape(target_id)``."""
 
     async def run(target_id: str, **options) -> None:
         await scrapes.trigger(target_id, **options)
@@ -184,6 +181,18 @@ def apify_platform(monkeypatch, app_settings):
         yield platform
     finally:
         platform.stop()
+
+
+@pytest_asyncio.fixture
+async def web_scraper():
+    """The Web Scraper emulator: runs the app's real page function in Chromium."""
+    from tests.fakes.web_scraper import WebScraperEmulator
+
+    emulator = await WebScraperEmulator().start()
+    try:
+        yield emulator
+    finally:
+        await emulator.stop()
 
 
 @pytest.fixture(scope="session")

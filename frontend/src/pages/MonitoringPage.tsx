@@ -43,13 +43,14 @@ interface Overview {
   last_scan: string | null;
   error_sessions: number;
   completed_sessions: number;
+  partial_sessions: number;
 }
 
 interface TimelineDay { date: string; label: string; count: number; }
 interface CategoryRow { category: string; count: number; }
 interface TargetPerf {
   target_id: string; target_name: string; target_url: string;
-  total_sessions: number; completed: number; errored: number;
+  total_sessions: number; completed: number; partial: number; errored: number;
   jobs_found: number; new_jobs: number; success_rate: number; last_run: string | null;
 }
 interface FlaggedJob {
@@ -77,6 +78,19 @@ interface SystemStatus {
     max_concurrent: number;
     targets: { target_id: string; target_name: string; triggered_by: string | null; since: string | null }[];
   };
+  // Spend over the last 24 hours against the daily budgets (0 = no budget).
+  usage: {
+    scrapes: number;
+    pages: number;
+    page_budget: number;
+    extraction_calls: number;
+    extraction_call_budget: number;
+    input_tokens: number;
+    output_tokens: number;
+    apify_usd: number;
+    exhausted: boolean;
+    message: string | null;
+  } | null;
 }
 
 const SCHEDULER_EXPLANATION: Record<SystemStatus['scheduler']['status'], string> = {
@@ -123,6 +137,7 @@ const SEVERITY_STYLE = {
 const EVENT_ICONS: Record<string, typeof Activity> = {
   scrape_start:    Zap,
   scrape_complete: CheckCircle2,
+  scrape_partial:  AlertTriangle,
   scrape_error:    AlertTriangle,
   hallucination:   ShieldAlert,
 };
@@ -323,6 +338,19 @@ export default function MonitoringPage() {
                 )}
               </p>
             )}
+            {system.usage && (
+              <p className={cn('text-xs', system.usage.exhausted ? 'text-destructive' : 'text-muted-foreground')}>
+                Last 24 hours: {system.usage.pages}
+                {system.usage.page_budget > 0 ? ` of ${system.usage.page_budget}` : ''} pages loaded
+                {' · '}{system.usage.extraction_calls}
+                {system.usage.extraction_call_budget > 0 ? ` of ${system.usage.extraction_call_budget}` : ''} Claude requests
+                {' · '}{(system.usage.input_tokens + system.usage.output_tokens).toLocaleString()} tokens
+                {system.usage.apify_usd > 0 ? ` · Apify $${system.usage.apify_usd.toFixed(2)}` : ''}
+                {system.usage.exhausted && system.usage.message && (
+                  <span className="block mt-1 font-medium">{system.usage.message}</span>
+                )}
+              </p>
+            )}
             {system.scrapes.targets.length > 0 && (
               <p className="text-xs text-muted-foreground">
                 Scanning now:{' '}
@@ -343,7 +371,8 @@ export default function MonitoringPage() {
           <KpiCard label="Total Jobs" value={overview.total_jobs} icon={Sparkles}
             sub={`+${overview.total_new_jobs_discovered} discovered`} />
           <KpiCard label="Success Rate" value={`${overview.success_rate}%`} icon={TrendingUp}
-            sub={`${overview.completed_sessions}/${overview.total_sessions} sessions`} />
+            sub={`${overview.completed_sessions}/${overview.total_sessions} complete` +
+              (overview.partial_sessions > 0 ? `, ${overview.partial_sessions} partial` : '')} />
           <KpiCard label="Active Sources" value={overview.active_targets} icon={Globe} />
           <KpiCard label="Flagged" value={overview.flagged_jobs} icon={ShieldAlert}
             accent={overview.flagged_jobs > 0}
@@ -452,6 +481,7 @@ export default function MonitoringPage() {
                         <span className={cn('font-medium', t.success_rate >= 80 ? 'text-green-600' : t.success_rate >= 50 ? 'text-yellow-600' : 'text-destructive')}>
                           {t.success_rate}%
                         </span>
+                        {t.partial > 0 && <span className="text-amber-700 dark:text-amber-400 ml-1">({t.partial} partial)</span>}
                         {t.errored > 0 && <span className="text-destructive ml-1">({t.errored} err)</span>}
                       </td>
                       <td className="px-4 py-2.5 text-muted-foreground">{timeAgo(t.last_run)}</td>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -16,7 +17,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { cn } from '@/lib/utils';
+import { cn, httpUrl } from '@/lib/utils';
 import { apiFetch } from '@/lib/api';
 
 interface Session {
@@ -26,7 +27,7 @@ interface Session {
   target_url: string;
   started_at: string;
   completed_at: string | null;
-  status: 'running' | 'completed' | 'error';
+  status: 'running' | 'completed' | 'partial' | 'error';
   prompt_used: string;
   domain_focus: string[];
   target_goal: string;
@@ -41,12 +42,22 @@ interface Session {
   pages_failed?: number;
   jobs_rejected?: number;
   rejections?: { reason: string; record: string }[];
-  text_truncated?: boolean;
+  // Why a partial run is not the whole board, and things worth knowing.
+  partial_reasons?: { code: string; message: string }[];
+  notices?: string[];
+  pages?: { url: string; kind: 'listing' | 'detail'; chars: number }[];
+  extraction_chunks?: number;
+  extraction_chunks_read?: number;
+  extraction_calls?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  links_unresolved?: number;
 }
 
 interface Stats {
   total: number;
   completed: number;
+  partial: number;
   errors: number;
   cron_runs: number;
   manual_runs: number;
@@ -58,6 +69,7 @@ function StatusChip({ status }: { status: Session['status'] }) {
   const map = {
     running: { label: 'Running', icon: Loader2, cls: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' },
     completed: { label: 'Completed', icon: CheckCircle2, cls: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' },
+    partial: { label: 'Partial', icon: AlertTriangle, cls: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' },
     error: { label: 'Error', icon: AlertCircle, cls: 'bg-destructive/10 text-destructive' },
   } as const;
   const { label, icon: Icon, cls } = map[status] ?? map.running;
@@ -105,7 +117,11 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
   const [expanded, setExpanded] = useState(false);
 
   return (
-    <Card className={cn('transition-shadow', session.status === 'error' && 'border-destructive/30')}>
+    <Card className={cn(
+      'transition-shadow',
+      session.status === 'error' && 'border-destructive/30',
+      session.status === 'partial' && 'border-amber-400/50',
+    )}>
       <CardContent className="p-0">
         {/* Summary row */}
         <button
@@ -130,7 +146,7 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
               <span className="text-xs text-muted-foreground">
                 Duration: {duration(session.started_at, session.completed_at)}
               </span>
-              {session.status === 'completed' && (
+              {(session.status === 'completed' || session.status === 'partial') && (
                 <>
                   <span className="text-xs text-muted-foreground">
                     <span className="font-medium text-foreground">{session.jobs_found}</span> jobs found
@@ -139,6 +155,12 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                     +{session.new_jobs} new
                   </span>
                 </>
+              )}
+              {session.status === 'partial' && session.partial_reasons?.[0] && (
+                <span className="text-xs text-amber-700 dark:text-amber-400 truncate max-w-md">
+                  {session.partial_reasons[0].message.split('\n')[0]}
+                  {session.partial_reasons.length > 1 ? ` (+${session.partial_reasons.length - 1} more)` : ''}
+                </span>
               )}
               {session.status === 'error' && session.error && (
                 <span className="text-xs text-destructive truncate max-w-xs">
@@ -166,6 +188,23 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
         {/* Expanded detail — prompt used */}
         {expanded && (
           <div className="border-t border-border/60 px-4 pb-4 pt-3 space-y-3 animate-fade-in">
+            {!!session.partial_reasons?.length && (
+              <div>
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-400 mb-1">
+                  Incomplete — what was left out
+                </p>
+                <ul className="text-xs bg-amber-50 dark:bg-amber-900/20 text-amber-900 dark:text-amber-200 rounded-md px-3 py-2 space-y-1 list-disc list-inside">
+                  {session.partial_reasons.map((r, i) => (
+                    <li key={i} className="whitespace-pre-wrap break-words">{r.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {!!session.notices?.length && (
+              <ul className="text-xs text-muted-foreground list-disc list-inside">
+                {session.notices.map((n, i) => <li key={i}>{n}</li>)}
+              </ul>
+            )}
             {session.domain_focus?.length > 0 && (
               <div>
                 <p className="text-xs font-medium text-muted-foreground mb-1.5">Domain focus</p>
@@ -199,9 +238,9 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                       {session.pages_failed ? `, ${session.pages_failed} failed` : ''}
                     </span>
                   )}
-                  {session.apify_run_url && (
+                  {httpUrl(session.apify_run_url) && (
                     <a
-                      href={session.apify_run_url}
+                      href={httpUrl(session.apify_run_url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-primary hover:underline"
@@ -211,6 +250,48 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                   )}
                 </p>
               </div>
+            )}
+            {session.extraction_calls !== undefined && (
+              <div>
+                <p className="text-xs font-medium text-muted-foreground mb-1">Reading</p>
+                <p className="text-xs text-foreground flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    {session.extraction_calls} Claude request{session.extraction_calls !== 1 ? 's' : ''}
+                  </span>
+                  {session.extraction_chunks !== undefined && (
+                    <span>
+                      {session.extraction_chunks_read ?? 0} of {session.extraction_chunks} text part
+                      {session.extraction_chunks !== 1 ? 's' : ''} read
+                    </span>
+                  )}
+                  {session.input_tokens !== undefined && (
+                    <span>
+                      {(session.input_tokens + (session.output_tokens ?? 0)).toLocaleString()} tokens
+                    </span>
+                  )}
+                  {!!session.links_unresolved && (
+                    <span>{session.links_unresolved} posting(s) without a link of their own</span>
+                  )}
+                </p>
+              </div>
+            )}
+            {!!session.pages?.length && (
+              <details>
+                <summary className="text-xs font-medium text-muted-foreground cursor-pointer">
+                  Pages read ({session.pages.length})
+                </summary>
+                <ul className="mt-1 text-xs text-muted-foreground space-y-0.5">
+                  {session.pages.map((page) => (
+                    <li key={page.url} className="truncate">
+                      <span className="text-foreground">{page.kind === 'detail' ? 'posting' : 'listing'}</span>{' '}
+                      <a href={httpUrl(page.url)} target="_blank" rel="noopener noreferrer" className="hover:text-primary">
+                        {page.url}
+                      </a>{' '}
+                      ({page.chars.toLocaleString()} characters)
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
             {!!session.jobs_rejected && (
               <div>
@@ -224,11 +305,6 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                   ))}
                 </ul>
               </div>
-            )}
-            {session.text_truncated && (
-              <p className="text-xs text-yellow-700 dark:text-yellow-400">
-                The page was longer than the extraction limit; postings near the end may be missing.
-              </p>
             )}
             {session.error && (
               <div>
@@ -297,7 +373,11 @@ export default function SessionsPage() {
   const statCards = stats
     ? [
         { label: 'Total runs', value: stats.total, icon: Activity },
-        { label: 'Success rate', value: `${stats.success_rate}%`, icon: CheckCircle2 },
+        {
+          label: stats.partial > 0 ? `Complete runs (${stats.partial} partial)` : 'Complete runs',
+          value: `${stats.success_rate}%`,
+          icon: CheckCircle2,
+        },
         { label: 'New jobs found', value: stats.total_new_jobs, icon: Target },
         { label: 'Scheduled runs', value: stats.cron_runs, icon: Clock },
       ]

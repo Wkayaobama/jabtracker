@@ -9,3 +9,12 @@ import { twMerge } from 'tailwind-merge';
 export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
+
+/**
+ * A URL that is safe to put in an `href`: absolute http(s) only. Anything
+ * else (including `javascript:` links in old or untrusted records) is dropped.
+ */
+export function httpUrl(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  return /^https?:\/\//i.test(url.trim()) ? url.trim() : undefined;
+}

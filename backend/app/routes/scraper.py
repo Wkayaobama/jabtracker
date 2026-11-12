@@ -8,12 +8,11 @@ scheduled runs share a single execution path.
   POST /api/scraper/run-all            — scrape every active target now
   GET  /api/scraper/apify-status       — is the Apify token configured?
 
-The two POST routes accept `ApifyRunRequest(max_items=50)` as the body; it
-caps how many pages Apify may load (the Actor's `maxPagesPerCrawl`).
+What a scrape may load is decided by the target's own crawl settings and the
+operator's limits (app/scraping/crawl_plan.py), not by the request.
 """
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.scraping.pipeline import (
@@ -21,13 +20,14 @@ from app.scraping.pipeline import (
     APIFY_TOKEN_MISSING,
     resolve_apify_token,
 )
-from app.scraping.service import AlreadyRunning, ShuttingDown, TargetNotFound
+from app.scraping.service import (
+    AlreadyRunning,
+    BudgetExhausted,
+    ShuttingDown,
+    TargetNotFound,
+)
 
 router = APIRouter(prefix="/api/scraper", tags=["scraper"])
-
-
-class ApifyRunRequest(BaseModel):
-    max_items: int = Field(default=50, ge=1, le=1000)
 
 
 async def _require_credentials(db) -> None:
@@ -51,36 +51,31 @@ async def apify_status(request: Request):
 
 
 @router.post("/run/{target_id}")
-async def trigger_scrape(
-    target_id: str,
-    request: Request,
-    body: ApifyRunRequest = ApifyRunRequest(),
-):
+async def trigger_scrape(target_id: str, request: Request):
     if not ObjectId.is_valid(target_id):
         raise HTTPException(400, detail="Invalid target ID.")
     await _require_credentials(request.app.state.db)
 
     try:
-        await request.app.state.scrapes.trigger(
-            target_id, triggered_by="manual", max_pages=body.max_items
-        )
+        await request.app.state.scrapes.trigger(target_id, triggered_by="manual")
     except TargetNotFound:
         raise HTTPException(404, detail="Target not found.")
     except AlreadyRunning:
         raise HTTPException(409, detail="Scrape already in progress for this target.")
+    except BudgetExhausted as exc:
+        raise HTTPException(429, detail=str(exc))
     except ShuttingDown:
         raise HTTPException(503, detail="The backend is shutting down; try again shortly.")
-    return {"message": "Scrape started", "target_id": target_id, "max_items": body.max_items}
+    return {"message": "Scrape started", "target_id": target_id}
 
 
 @router.post("/run-all")
-async def trigger_all_scrapes(
-    request: Request,
-    body: ApifyRunRequest = ApifyRunRequest(),
-):
+async def trigger_all_scrapes(request: Request):
     await _require_credentials(request.app.state.db)
     try:
-        result = await request.app.state.scrapes.trigger_all(max_pages=body.max_items)
+        result = await request.app.state.scrapes.trigger_all()
+    except BudgetExhausted as exc:
+        raise HTTPException(429, detail=str(exc))
     except ShuttingDown:
         raise HTTPException(503, detail="The backend is shutting down; try again shortly.")
     count = len(result["started"])
@@ -88,5 +83,4 @@ async def trigger_all_scrapes(
         "message": f"Started scraping {count} active targets.",
         "count": count,
         "skipped": result["skipped"],
-        "max_items": body.max_items,
     }

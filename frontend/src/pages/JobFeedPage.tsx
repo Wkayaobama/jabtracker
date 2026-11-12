@@ -20,7 +20,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { cn } from '@/lib/utils';
+import { cn, httpUrl } from '@/lib/utils';
 import { apiFetch } from '@/lib/api';
 
 interface Job {
@@ -36,6 +36,9 @@ interface Job {
   tags: string[];
   target_name: string;
   scraped_at: string;
+  // The page this record was read from (a listing page, or the posting's own).
+  source_url?: string;
+  source_kind?: 'listing' | 'detail';
 }
 
 interface Stats {
@@ -308,7 +311,20 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
 
                         {/* Footer */}
                         <div className="flex items-center gap-3 mt-2.5">
-                          <span className="text-[11px] text-muted-foreground">via {job.target_name}</span>
+                          <span className="text-[11px] text-muted-foreground">
+                            via{' '}
+                            {httpUrl(job.source_url) ? (
+                              <a
+                                href={httpUrl(job.source_url)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="hover:text-primary underline-offset-2 hover:underline"
+                                title={`Read from ${job.source_url}`}
+                              >
+                                {job.target_name}
+                              </a>
+                            ) : job.target_name}
+                          </span>
                           {job.posted_at && <span className="text-[11px] text-muted-foreground">posted {job.posted_at}</span>}
                           <span className="text-[11px] text-muted-foreground ml-auto">scraped {timeAgo(job.scraped_at)}</span>
                         </div>
@@ -336,8 +352,8 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
                           <Bot className="h-3.5 w-3.5" />
                         </Button>
                         {/* Open posting */}
-                        {job.url && (
-                          <a href={job.url} target="_blank" rel="noopener noreferrer">
+                        {httpUrl(job.url) && (
+                          <a href={httpUrl(job.url)} target="_blank" rel="noopener noreferrer">
                             <Button variant="outline" size="icon" className="h-7 w-7" title="Open posting">
                               <ExternalLink className="h-3.5 w-3.5" />
                             </Button>

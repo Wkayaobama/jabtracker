@@ -22,7 +22,7 @@ async def test_fixture_board_is_collected_end_to_end(
     url = job_site.url("/careers")
     target_id = await make_target(url, name="Fixture Board")
 
-    await scrape(target_id, max_pages=3)
+    await scrape(target_id)
 
     # --- the run itself -----------------------------------------------------
     session = await db.agent_sessions.find_one({"target_id": target_id})
@@ -34,7 +34,7 @@ async def test_fixture_board_is_collected_end_to_end(
 
     # The Actor received the app's page function and real limits.
     sent = apify_platform.last_input
-    assert sent["maxPagesPerCrawl"] == 3 and sent["startUrls"] == [{"url": url}]
+    assert sent["maxPagesPerCrawl"] == 1 and sent["startUrls"][0]["url"] == url
     assert "async function pageFunction(context)" in sent["pageFunction"]
 
     # The model saw rendered text only — no hidden or script content.

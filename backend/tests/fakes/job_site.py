@@ -43,6 +43,66 @@ JOBS: tuple[Job, ...] = (
         ("Kubernetes", "Terraform", "Go"), "Engineering"),
 )
 
+# A larger board, listed four to a page at /jobs?page=N, each posting with its
+# own page at /jobs/<id>.
+_BOARD_ROLES = (
+    ("Staff Platform Engineer", "Engineering", ("Kubernetes", "Go")),
+    ("Senior Data Engineer", "Engineering", ("Spark", "Airflow")),
+    ("Frontend Engineer", "Engineering", ("React", "TypeScript")),
+    ("Brand Designer", "Design", ("Illustration",)),
+    ("Enterprise Account Executive", "Sales", ("Negotiation",)),
+    ("Sales Development Representative", "Sales", ("Outbound",)),
+    ("Security Engineer", "Engineering", ("AppSec", "Python")),
+    ("Machine Learning Engineer", "Engineering", ("PyTorch",)),
+    ("UX Designer", "Design", ("Research", "Figma")),
+    ("Mobile Engineer", "Engineering", ("Swift", "Kotlin")),
+    ("QA Engineer", "Engineering", ("Playwright",)),
+    ("Solutions Engineer", "Engineering", ("APIs", "SQL")),
+)
+BOARD_JOBS: tuple[Job, ...] = tuple(
+    Job(
+        id=str(2001 + index),
+        title=title,
+        company="Northwind",
+        location=("Lisbon, Portugal", "Remote (EU)", "Dublin, Ireland")[index % 3],
+        salary=f"€{60 + index * 3}k–€{75 + index * 3}k",
+        posted=f"2026-11-{index + 1:02d}",
+        summary=f"Join the {title.lower()} team at Northwind.",
+        tags=tags,
+        category=category,
+    )
+    for index, (title, category, tags) in enumerate(_BOARD_ROLES)
+)
+BOARD_PAGE_SIZE = 4
+
+# One very long page: enough postings that its text is several times the old
+# 12,000-character cut-off and needs more than one extraction request.
+LONG_JOBS: tuple[Job, ...] = tuple(
+    Job(
+        id=str(5000 + index),
+        title=f"Support Engineer {index:03d}",
+        company="Longboard Ltd",
+        location=f"Office {index:03d}, Remote",
+        salary=f"€{40 + index % 30}k",
+        posted="2026-11-10",
+        summary=f"Help customer cohort {index:03d} succeed with the product every single day.",
+        tags=("Support", f"Tier{index % 3 + 1}"),
+        category="Engineering",
+    )
+    for index in range(1, 161)
+)
+
+
+def full_description(job: Job) -> str:
+    """The long text only the posting's own page has."""
+    return (
+        f"{job.summary} As {job.title} at {job.company} you will own outcomes end to "
+        f"end, work closely with a small senior team, and be based in {job.location}. "
+        f"We offer {job.salary}, a learning budget, and real flexibility. "
+        f"Reference {job.id}."
+    )
+
+
 DECOY_HIDDEN = "Hidden Decoy Engineer"
 DECOY_SCRIPT = "Script Decoy Engineer"
 
@@ -78,17 +138,107 @@ def _page(title: str, body: str) -> str:
 </html>"""
 
 
+def _listing_page(number: int) -> tuple[int, str]:
+    pages = -(-len(BOARD_JOBS) // BOARD_PAGE_SIZE)
+    if not 1 <= number <= pages:
+        return 404, _page("Not found", "<h1>Page not found</h1>")
+    start = (number - 1) * BOARD_PAGE_SIZE
+    cards = "".join(_card(job) for job in BOARD_JOBS[start : start + BOARD_PAGE_SIZE])
+    numbers = " ".join(
+        f'<a class="page-number" href="/jobs?page={n}">{n}</a>' for n in range(1, pages + 1)
+    )
+    previous = f'<a href="/jobs?page={number - 1}">Previous</a>' if number > 1 else ""
+    # The two common ways a site marks its "next" link: rel="next", and a label.
+    if number == 1:
+        following = '<a rel="next" href="/jobs?page=2">Continue</a>'
+    elif number < pages:
+        following = f'<a href="/jobs?page={number + 1}">Next ›</a>'
+    else:
+        following = ""
+    return 200, _page(
+        f"Jobs — page {number}",
+        f"<h1>Open positions (page {number} of {pages})</h1>{cards}"
+        f'<nav class="pagination">{previous} {numbers} {following}</nav>',
+    )
+
+
+def _detail_page(job: Job) -> str:
+    e = html.escape
+    others = [other for other in BOARD_JOBS if other.id != job.id][:2]
+    similar = "".join(_card(other) for other in others)
+    return _page(
+        f"{job.title} — {job.company}",
+        f"""
+    <article class="posting">
+      <h1>{e(job.title)}</h1>
+      <p class="meta">{e(job.company)} | {e(job.location)} | {e(job.salary)} | Posted {job.posted}</p>
+      <p class="description">{e(full_description(job))}</p>
+      <p class="tags">{e(", ".join(job.tags))}</p>
+      <a href="/jobs/{job.id}/apply">Apply now</a>
+    </article>
+    <section class="similar"><h2>Similar jobs</h2>{similar}</section>""",
+    )
+
+
+# One page per way a site can mark (or not mark) its "next page" link.
+PAGINATION_STYLES = {
+    "rel-next": '<a rel="next" href="/pagination/target">Weiter</a>',
+    "rel-next-link": '<link rel="next" href="/pagination/target">',
+    "label": '<a href="/pagination/target">Next</a>',
+    "label-arrow": '<a href="/pagination/target">Next page »</a>',
+    "arrow-only": '<a href="/pagination/target">›</a>',
+    "older": '<a href="/pagination/target">Older jobs</a>',
+    "aria": '<a aria-label="Next page" href="/pagination/target"><svg width="8" height="8"></svg></a>',
+    "custom": '<a class="pager-forward" href="/pagination/target">Mehr anzeigen</a>',
+    # Things that must not be followed:
+    "disabled": '<a rel="next" aria-disabled="true" href="/pagination/target">Next</a>',
+    "other-site": '<a rel="next" href="https://elsewhere.example/jobs?page=2">Next</a>',
+    "self": '<a rel="next" href="#top">Next</a>',
+    "unrelated": '<a href="/pagination/target">What comes next for our team</a>',
+    "none": "",
+}
+
+
 class JobBoard:
     """Renders the fixture pages. Subclass or set attributes to vary a test."""
 
     def __init__(self, jobs: tuple[Job, ...] = JOBS) -> None:
         self.jobs = jobs
         self.hits: list[str] = []
+        # Paths that answer 500, to simulate pages that fail to load.
+        self.broken_paths: set[str] = set()
 
     def respond(self, path: str, query: dict[str, list[str]]) -> tuple[int, str]:
+        if path in self.broken_paths:
+            return 500, _page("Error", "<h1>Internal server error</h1>")
         if path == "/careers":
             cards = "".join(_card(job) for job in self.jobs)
             return 200, _page("Careers", f"<h1>Open positions</h1>{cards}")
+        if path == "/jobs":
+            return _listing_page(int((query.get("page") or ["1"])[0]))
+        if path.startswith("/jobs/"):
+            job = next((j for j in BOARD_JOBS if f"/jobs/{j.id}" == path), None)
+            if job:
+                return 200, _detail_page(job)
+        if path == "/long":
+            cards = "".join(_card(job) for job in LONG_JOBS)
+            return 200, _page("All openings", f"<h1>All openings</h1>{cards}")
+        if path.startswith("/pagination/"):
+            style = path.removeprefix("/pagination/")
+            if style == "target":
+                return 200, _page("Page two", "<h1>Page two</h1>")
+            if style in PAGINATION_STYLES:
+                return 200, _page(
+                    "Pagination", f"<h1>Jobs</h1>{_card(JOBS[0])}<div>{PAGINATION_STYLES[style]}</div>"
+                )
+        if path == "/links":
+            count = int((query.get("count") or ["10"])[0])
+            anchors = "".join(f'<a href="/l/{n}">link {n}</a> ' for n in range(count))
+            repeats = '<a href="/l/0">again</a> <a href="/links?count=%d#top">here</a>' % count
+            return 200, _page("Links", f"<h1>Links</h1><p>{anchors}</p><p>{repeats}</p>")
+        if path == "/moved":
+            # A posting whose address redirects to its final one.
+            return 302, "/jobs/2001"
         if path == "/no-openings":
             return 200, _page("Careers", "<h1>Open positions</h1><p>No openings right now.</p>")
         if path == "/blank":
@@ -112,6 +262,12 @@ class JobSiteServer:
                 parts = urlsplit(self.path)
                 board_ref.hits.append(self.path)
                 status, body = board_ref.respond(parts.path, parse_qs(parts.query))
+                if status in (301, 302):
+                    self.send_response(status)
+                    self.send_header("Location", body)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 payload = body.encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")

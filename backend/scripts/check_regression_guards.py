@@ -54,8 +54,11 @@ REGRESSIONS = (
     Regression(
         name="Apify page function uses context.$ (not part of the Web Scraper context)",
         file="app/scraping/page_function.js",
-        find="    const { request, log } = context;\n",
-        replace="    const { $, request, log } = context;\n    const jq = $('body');\n",
+        find="    const { request, customData, log, enqueueRequest, globalStore } = context;\n",
+        replace=(
+            "    const { $, request, customData, log, enqueueRequest, globalStore } = context;\n"
+            "    const jq = $('body');\n"
+        ),
         tests=("tests/test_page_function.py",),
     ),
     Regression(

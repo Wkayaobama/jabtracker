@@ -33,12 +33,11 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 
 from app.config import settings
-from app.scraping import pipeline
+from app.scraping import budget, pipeline
 from app.timeutil import utcnow
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MAX_PAGES = 50
 DEFAULT_CRON_INTERVAL_MINUTES = 1440
 
 INTERRUPTED_MESSAGE = (
@@ -59,6 +58,10 @@ class ShuttingDown(Exception):
     """The backend is stopping and is not starting new scrapes."""
 
 
+class BudgetExhausted(Exception):
+    """A rolling 24-hour budget is used up; no new scrape may start yet."""
+
+
 class ScrapeService:
     def __init__(self, db) -> None:
         self.db = db
@@ -66,6 +69,9 @@ class ScrapeService:
         self._tasks: set[asyncio.Task] = set()
         self._slots = asyncio.Semaphore(settings.max_concurrent_scrapes)
         self._closing = False
+        # True while scheduled scrapes are being held back by a daily budget.
+        self.budget_blocked = False
+        self._budget_block_logged = False
 
     # ------------------------------------------------------------------
     # Claiming
@@ -110,12 +116,11 @@ class ScrapeService:
     # Triggers — the single entry path for manual and scheduled runs
     # ------------------------------------------------------------------
 
-    async def trigger(
-        self, target_id: str, *, triggered_by: str = "manual", max_pages: int | None = None
-    ) -> dict:
+    async def trigger(self, target_id: str, *, triggered_by: str = "manual") -> dict:
         """Start a scrape of one target now. Raises TargetNotFound,
-        AlreadyRunning or ShuttingDown."""
+        AlreadyRunning, BudgetExhausted or ShuttingDown."""
         self._ensure_open()
+        await self._ensure_budget()
         oid = ObjectId(target_id)
         claimed = await self._claim(oid, triggered_by=triggered_by, now=utcnow())
         if claimed is None:
@@ -123,12 +128,13 @@ class ScrapeService:
                 raise AlreadyRunning(target_id)
             raise TargetNotFound(target_id)
         target, claim_id = claimed
-        self._launch(target, claim_id, triggered_by=triggered_by, max_pages=max_pages)
+        self._launch(target, claim_id, triggered_by=triggered_by)
         return target
 
-    async def trigger_all(self, *, max_pages: int | None = None) -> dict:
+    async def trigger_all(self) -> dict:
         """Start a scrape of every active target that is not already running."""
         self._ensure_open()
+        await self._ensure_budget()
         started, skipped = [], 0
         now = utcnow()
         async for candidate in self.db.scrape_targets.find({"active": True}, {"_id": 1}):
@@ -140,7 +146,7 @@ class ScrapeService:
                 skipped += 1
                 continue
             target, claim_id = claimed
-            self._launch(target, claim_id, triggered_by="manual", max_pages=max_pages)
+            self._launch(target, claim_id, triggered_by="manual")
             started.append(str(target["_id"]))
         return {"started": started, "skipped": skipped}
 
@@ -153,6 +159,16 @@ class ScrapeService:
         """
         self._ensure_open()
         now = now or utcnow()
+        # With the budget spent, due targets simply stay due: they start as
+        # soon as the rolling window frees some budget, not an interval later.
+        usage = await self.usage_last_24h(now)
+        self.budget_blocked = usage["exhausted"]
+        if usage["exhausted"]:
+            if not self._budget_block_logged:
+                log.warning("Scheduled scrapes are waiting: %s", usage["message"])
+                self._budget_block_logged = True
+            return []
+        self._budget_block_logged = False
         due = {
             "active": True,
             "cron_enabled": True,
@@ -178,9 +194,23 @@ class ScrapeService:
                 continue  # someone else took it between the query and the claim
             target, claim_id = claimed
             log.info("Schedule: starting scrape of target %s", target["_id"])
-            self._launch(target, claim_id, triggered_by="cron", max_pages=None)
+            self._launch(target, claim_id, triggered_by="cron")
             started.append(str(target["_id"]))
         return started
+
+    # ------------------------------------------------------------------
+    # Spending limits
+    # ------------------------------------------------------------------
+
+    async def usage_last_24h(self, now: datetime | None = None) -> dict:
+        """What the last 24 hours of scrapes used, against the daily budgets
+        (see ``budget.py``)."""
+        return await budget.usage_last_24h(self.db, now)
+
+    async def _ensure_budget(self) -> None:
+        usage = await self.usage_last_24h()
+        if usage["exhausted"]:
+            raise BudgetExhausted(usage["message"])
 
     def _ensure_open(self) -> None:
         if self._closing:
@@ -190,11 +220,9 @@ class ScrapeService:
     # Running
     # ------------------------------------------------------------------
 
-    def _launch(
-        self, target: dict, claim_id: str, *, triggered_by: str, max_pages: int | None
-    ) -> asyncio.Task:
+    def _launch(self, target: dict, claim_id: str, *, triggered_by: str) -> asyncio.Task:
         task = asyncio.create_task(
-            self._run(str(target["_id"]), claim_id, triggered_by, max_pages or DEFAULT_MAX_PAGES),
+            self._run(str(target["_id"]), claim_id, triggered_by),
             name=f"scrape-{target['_id']}",
         )
         # Hold a reference: the event loop keeps only weak ones, and an
@@ -208,7 +236,7 @@ class ScrapeService:
         if not task.cancelled() and task.exception() is not None:
             log.error("Scrape task %s failed", task.get_name(), exc_info=task.exception())
 
-    async def _run(self, target_id: str, claim_id: str, triggered_by: str, max_pages: int) -> None:
+    async def _run(self, target_id: str, claim_id: str, triggered_by: str) -> None:
         owned = {"_id": ObjectId(target_id), "run.id": claim_id}
         scrape = asyncio.current_task()
         heartbeat = asyncio.create_task(self._heartbeat(owned, scrape), name=f"heartbeat-{target_id}")
@@ -217,8 +245,7 @@ class ScrapeService:
             # kept fresh, so nobody else starts the same target meanwhile.
             async with self._slots:
                 await pipeline.run_scrape(
-                    self.db, target_id,
-                    claim_id=claim_id, max_pages=max_pages, triggered_by=triggered_by,
+                    self.db, target_id, claim_id=claim_id, triggered_by=triggered_by
                 )
         finally:
             heartbeat.cancel()

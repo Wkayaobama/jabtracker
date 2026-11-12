@@ -1,14 +1,25 @@
 """One scrape of one target: Apify fetches, Claude extracts, MongoDB stores.
 
-    1. Check that both credentials are present (before anything is spent).
-    2. Run ``apify/web-scraper`` on the target URL and wait for it to finish.
-    3. Require the run to have SUCCEEDED and the page to have produced text.
-    4. Ask Claude for the postings and validate every record.
+    1. Check that both credentials are present and the daily budgets are
+       not used up (before anything is spent).
+    2. Work out what may be loaded (``crawl_plan``) and run
+       ``apify/web-scraper`` with that plan.
+    3. Require the run to have finished properly and to have produced text.
+    4. Read every page with Claude — in chunks when a page is long — and
+       validate every record.
     5. Store new postings and close the session.
 
-Every way this can go wrong ends in the same place: the session and the
-target are marked ``error`` with a message that says what failed and what to
-check. A scrape never reports success unless each step actually succeeded.
+A scrape ends in exactly one of three states, recorded on both its session
+and its target:
+
+    completed  everything the plan covers was loaded and read
+    partial    results were stored, but something was left out: a limit was
+               reached, a page failed, part of a page could not be read.
+               ``partial_reasons`` lists exactly what.
+    error      nothing usable; ``error`` says what failed and what to check
+
+Nothing is dropped silently, and a scrape never reports ``completed`` unless
+each step actually succeeded.
 
 A scrape runs on behalf of a *claim* on its target (see ``service.py``). It
 only writes to the target while it still holds that claim, so a run that was
@@ -19,33 +30,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from bson import ObjectId
 
 from app import vault
 from app.config import settings
-from app.scraping import extraction
+from app.scraping import budget, crawl_plan, extraction
 from app.scraping.apify_gateway import (
     ApifyError,
     ApifyGateway,
     PageRecord,
     build_actor_input,
 )
+from app.scraping.crawl_plan import CrawlPlan
 from app.timeutil import utcnow
 
 log = logging.getLogger(__name__)
-
-# Text beyond this is not sent for extraction. The session records when
-# that happens (``text_truncated``).
-MAX_EXTRACTION_CHARS = 12_000
 
 # How long past the Actor's own timeout to keep waiting for Apify to report
 # the run as finished before aborting it.
 WAIT_GRACE_SECS = 60
 
 MAX_STORED_REJECTIONS = 10
+
+_EXTRACTION_PROBLEMS = {"extraction_failed", "output_limit", "extraction_call_limit"}
 
 APIFY_TOKEN_MISSING = (
     "Apify token not configured. Set APIFY_TOKEN in .env or store it on the "
@@ -113,7 +124,7 @@ async def build_system_prompt(db, target: dict) -> tuple[str, list, str]:
 
 
 # ---------------------------------------------------------------------------
-# Steps
+# Fetch
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -122,6 +133,21 @@ class _Progress:
 
     gateway: ApifyGateway | None = None
     apify_run_id: str | None = None  # set while the Actor run may still be going
+    usage: extraction.Usage | None = None  # Claude requests made so far
+
+
+@dataclass
+class _Fetched:
+    loaded: list[PageRecord]
+    failed: list[PageRecord]
+    # {code, message}: why the result is not the whole board.
+    reasons: list[dict[str, str]] = field(default_factory=list)
+    # Things worth telling the operator that do not make the result partial.
+    notices: list[str] = field(default_factory=list)
+
+
+def _reason(code: str, message: str) -> dict[str, str]:
+    return {"code": code, "message": message}
 
 
 async def _abort_quietly(progress: _Progress) -> None:
@@ -136,15 +162,13 @@ async def _abort_quietly(progress: _Progress) -> None:
         log.warning("Could not abort Apify run %s: %s", run_id, exc)
 
 
-async def _fetch_pages(
-    db, session_id, progress: _Progress, url: str, max_pages: int
-) -> tuple[list[PageRecord], list[PageRecord]]:
-    """Run the Actor and return (pages with a result, pages that failed)."""
+async def _fetch_pages(db, session_id, progress: _Progress, plan: CrawlPlan) -> _Fetched:
+    """Run the Actor for ``plan`` and sort out what came back."""
     gateway = progress.gateway
     assert gateway is not None
     timeout = settings.apify_run_timeout_secs
     run = await gateway.start_web_scraper(
-        build_actor_input(url, max_pages=max_pages),
+        build_actor_input(plan),
         timeout_secs=timeout,
         memory_mbytes=settings.apify_memory_mbytes,
     )
@@ -170,30 +194,81 @@ async def _fetch_pages(
 
     progress.apify_run_id = None  # finished: nothing left to abort
 
-    if not run.succeeded:
+    reasons: list[dict[str, str]] = []
+    timed_out = run.status == "TIMED-OUT"
+    if not run.succeeded and not timed_out:
         detail = f": {run.status_message}" if run.status_message else ""
-        if run.status == "TIMED-OUT":
-            detail += f" (run timeout is {timeout}s)"
         message = f"Apify run {run.id} ended as {run.status}{detail}. See {run.console_url}"
         tail = await gateway.log_tail(run.id)
         if tail:
             message += f"\nLast log lines:\n{tail}"
         raise ScrapeFailure(message, stage="fetch")
 
+    timeout_message = (
+        f"Apify run {run.id} ended as TIMED-OUT (run timeout is {timeout}s). "
+        f"See {run.console_url}"
+    )
     if not run.dataset_id:
+        if timed_out:
+            raise ScrapeFailure(timeout_message, stage="fetch")
         raise ScrapeFailure(
             f"Apify run {run.id} succeeded but reported no dataset. See {run.console_url}",
             stage="fetch",
         )
 
-    records = await gateway.page_records(run.dataset_id, limit=max_pages)
+    # One more than the budget, to learn whether the Actor loaded extra pages
+    # (its own limit is approximate) rather than silently ignoring them.
+    records = await gateway.page_records(run.dataset_id, limit=plan.page_budget + 1)
+    over_budget = len(records) > plan.page_budget
+    if over_budget:
+        records = records[: plan.page_budget]
+        reasons.append(
+            _reason(
+                "page_budget",
+                f"More than {plan.page_budget} pages were loaded; only the first "
+                f"{plan.page_budget} were read.",
+            )
+        )
     loaded = [r for r in records if not r.failed]
     failed = [r for r in records if r.failed]
+    # Recorded straight away: these pages were paid for whatever happens next,
+    # and the 24-hour budget counts them.
+    await db.agent_sessions.update_one(
+        {"_id": session_id},
+        {"$set": {"pages_loaded": len(loaded), "pages_failed": len(failed)}},
+    )
+
+    if timed_out:
+        if not any(page.text.strip() for page in loaded):
+            raise ScrapeFailure(timeout_message, stage="fetch")
+        # A run that timed out part-way still collected real pages; use them
+        # and say that the crawl was cut short.
+        reasons.append(
+            _reason(
+                "run_timed_out",
+                f"The Apify run reached its {timeout}s time limit after "
+                f"{len(loaded)} page(s); the rest of the board was not loaded.",
+            )
+        )
+    elif not over_budget:
+        # Every page that was queued has to have come back, loaded or failed.
+        # One that did not was cut off by the platform (its page limit, or a
+        # restart that lost the queue) — nothing else would say so.
+        missing = _queued_but_not_returned(records)
+        if missing:
+            sample = ", ".join(missing[:3]) + (" …" if len(missing) > 3 else "")
+            reasons.append(
+                _reason(
+                    "pages_not_loaded",
+                    f"{len(missing)} queued page(s) were never loaded before the Apify "
+                    f"run ended ({sample}).",
+                )
+            )
 
     if not records:
         raise ScrapeFailure(
-            f"Apify run {run.id} succeeded but produced no results for {url}. "
-            f"See {run.console_url}",
+            f"Apify run {run.id} succeeded but produced no results for "
+            f"{plan.start_url}. See {run.console_url}",
             stage="fetch",
         )
     if not loaded:
@@ -209,8 +284,113 @@ async def _fetch_pages(
             f"login, be blocked, or render nothing. See {run.console_url}",
             stage="fetch",
         )
-    return loaded, failed
 
+    return _Fetched(
+        loaded=_in_reading_order(loaded),
+        failed=failed,
+        reasons=reasons + _crawl_limit_reasons(plan, loaded, failed),
+        notices=_notices(plan, loaded),
+    )
+
+
+def _queue_key(url: str) -> str:
+    """The form in which Apify's request queue treats two URLs as the same
+    page: no fragment, no ``utm_*`` parameters, parameters sorted, host in
+    lower case, no trailing slash."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return url
+    query = sorted(
+        (key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if not key.startswith("utm_")
+    )
+    path = parts.path[:-1] if parts.path.endswith("/") else parts.path
+    search = f"?{urlencode(query)}" if query else ""
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}{search}"
+
+
+def _queued_but_not_returned(records: list[PageRecord]) -> list[str]:
+    returned = {_queue_key(r.url) for r in records} | {_queue_key(r.loaded_url) for r in records}
+    missing: dict[str, str] = {}
+    for record in records:
+        for url in record.enqueued:
+            key = _queue_key(url)
+            if key not in returned:
+                missing.setdefault(key, url)
+    return list(missing.values())
+
+
+def _in_reading_order(pages: list[PageRecord]) -> list[PageRecord]:
+    """Listing pages in page order, then the postings' own pages."""
+    return sorted(pages, key=lambda p: (p.kind == "detail", p.page_no))
+
+
+def _crawl_limit_reasons(
+    plan: CrawlPlan, loaded: list[PageRecord], failed: list[PageRecord]
+) -> list[dict[str, str]]:
+    reasons = []
+
+    if failed:
+        first = next((m for page in failed for m in page.error_messages), "no error message")
+        urls = ", ".join(page.url for page in failed[:3]) + (" …" if len(failed) > 3 else "")
+        reasons.append(
+            _reason(
+                "pages_failed",
+                f"{len(failed)} page(s) could not be loaded ({urls}). "
+                f"First error: {first.splitlines()[0][:300]}",
+            )
+        )
+
+    if plan.follows_pagination:
+        # A listing page that pointed at a further page nobody was allowed to
+        # queue means the listing goes on beyond the limit.
+        cut_off = [p for p in loaded if p.kind == "listing" and p.next_url and not p.next_enqueued]
+        if cut_off:
+            last = max(cut_off, key=lambda p: p.page_no)
+            cap = " (lowered by MAX_PAGES_PER_SCRAPE)" if plan.capped_by_settings else ""
+            reasons.append(
+                _reason(
+                    "listing_page_limit",
+                    f"Stopped after {plan.max_listing_pages} listing page(s){cap}; the "
+                    f"listing continues at {last.next_url}",
+                )
+            )
+
+    skipped = sum(p.detail_links_skipped for p in loaded if p.kind == "listing")
+    if skipped:
+        cap = " (lowered by MAX_PAGES_PER_SCRAPE)" if plan.capped_by_settings else ""
+        reasons.append(
+            _reason(
+                "detail_page_limit",
+                f"Posting pages are limited to {plan.max_detail_pages}{cap}; "
+                f"{skipped} more matching link(s) were not opened.",
+            )
+        )
+    return reasons
+
+
+def _notices(plan: CrawlPlan, loaded: list[PageRecord]) -> list[str]:
+    notices = []
+    if not plan.follows_pagination:
+        hinted = next((p for p in loaded if p.kind == "listing" and p.next_url), None)
+        if hinted:
+            notices.append(
+                f"This page links to a next page ({hinted.next_url}). If the listing "
+                "continues there, set the target type to “Paginated listing”."
+            )
+    omitted = sum(p.links_omitted for p in loaded)
+    if omitted:
+        notices.append(
+            f"{omitted} link(s) on very link-heavy pages were not numbered, so "
+            "postings there may lack a URL."
+        )
+    return notices
+
+
+# ---------------------------------------------------------------------------
+# Store
+# ---------------------------------------------------------------------------
 
 async def _store_new_jobs(db, target: dict, target_id: str, jobs) -> int:
     """Insert postings not already stored for this target (same title and
@@ -249,8 +429,19 @@ def _owned(target_id: str, claim_id: str) -> dict:
     return {"_id": ObjectId(target_id), "run.id": claim_id}
 
 
+def _usage_fields(usage: extraction.Usage | None) -> dict:
+    if usage is None:
+        return {}
+    return {
+        "extraction_calls": usage.calls,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+    }
+
+
 async def _record_failure(
-    db, target_id: str, claim_id: str, session_id, message: str, stage: str
+    db, target_id: str, claim_id: str, session_id, message: str, stage: str,
+    progress: _Progress | None = None,
 ) -> None:
     now = utcnow()
     await db.agent_sessions.update_one(
@@ -261,6 +452,8 @@ async def _record_failure(
                 "status": "error",
                 "error": message,
                 "error_stage": stage,
+                # A failed scrape still spent what it spent.
+                **_usage_fields(progress.usage if progress else None),
             }
         },
     )
@@ -287,7 +480,6 @@ async def run_scrape(
     target_id: str,
     *,
     claim_id: str,
-    max_pages: int = 50,
     triggered_by: str = "manual",
 ) -> None:
     """Scrape one claimed target and record the outcome on its session and
@@ -318,7 +510,6 @@ async def run_scrape(
                 "error": None,
                 "triggered_by": triggered_by,
                 "fetcher": "apify",
-                "max_items": max_pages,
             }
         )
     ).inserted_id
@@ -329,13 +520,15 @@ async def run_scrape(
         async with asyncio.timeout(deadline):
             await _scrape(
                 db, target, target_id, claim_id, session_id, progress,
-                system_prompt=system_prompt, max_pages=max_pages,
+                system_prompt=system_prompt,
             )
     except TimeoutError:
         await asyncio.shield(_abort_quietly(progress))
         message = f"The scrape did not finish within its {deadline:g}s limit and was stopped."
         log.warning("Scrape of target %s: %s", target_id, message)
-        await asyncio.shield(_record_failure(db, target_id, claim_id, session_id, message, "timeout"))
+        await asyncio.shield(
+            _record_failure(db, target_id, claim_id, session_id, message, "timeout", progress)
+        )
     except asyncio.CancelledError:
         # The backend is shutting down (or this run lost its claim). Leave
         # nothing running and nothing marked as running, then let the
@@ -344,16 +537,16 @@ async def run_scrape(
         message = "Interrupted: the backend stopped while this scrape was running."
         log.warning("Scrape of target %s: %s", target_id, message)
         await asyncio.shield(
-            _record_failure(db, target_id, claim_id, session_id, message, "interrupted")
+            _record_failure(db, target_id, claim_id, session_id, message, "interrupted", progress)
         )
         raise
     except ScrapeFailure as exc:
         log.warning("Scrape of target %s failed (%s): %s", target_id, exc.stage, exc)
-        await _record_failure(db, target_id, claim_id, session_id, str(exc), exc.stage)
+        await _record_failure(db, target_id, claim_id, session_id, str(exc), exc.stage, progress)
     except Exception as exc:
         log.exception("Scrape of target %s crashed", target_id)
         message = f"Unexpected error: {type(exc).__name__}: {exc}"
-        await _record_failure(db, target_id, claim_id, session_id, message, "internal")
+        await _record_failure(db, target_id, claim_id, session_id, message, "internal", progress)
     finally:
         if progress.gateway is not None:
             try:
@@ -371,52 +564,94 @@ async def _scrape(
     progress: _Progress,
     *,
     system_prompt: str,
-    max_pages: int,
 ) -> None:
-    url: str = target["url"]
-
     # 1. Configuration — fail before anything is spent.
     token, token_source = await resolve_apify_token(db)
     if not token:
         raise ScrapeFailure(APIFY_TOKEN_MISSING, stage="config")
     if not (settings.anthropic_api_key or "").strip():
         raise ScrapeFailure(ANTHROPIC_KEY_MISSING, stage="config")
+    try:
+        plan = crawl_plan.plan_for(target)
+    except crawl_plan.InvalidTarget as exc:
+        raise ScrapeFailure(f"This target cannot be scraped: {exc}", stage="config") from exc
+    # Checked again here, at the moment of spending: this scrape may have
+    # waited in the queue while others used up the budget.
+    spent = await budget.usage_last_24h(db)
+    if spent["exhausted"]:
+        raise ScrapeFailure(f"Not started: {spent['message']}", stage="budget")
+    await db.agent_sessions.update_one(
+        {"_id": session_id},
+        {
+            "$set": {
+                "target_type": plan.target_type,
+                "max_listing_pages": plan.max_listing_pages,
+                "max_detail_pages": plan.max_detail_pages,
+                "page_budget": plan.page_budget,
+            }
+        },
+    )
 
     # 2–3. Fetch.
     progress.gateway = build_gateway(token)
     try:
-        loaded, failed = await _fetch_pages(db, session_id, progress, url, max_pages)
+        fetched = await _fetch_pages(db, session_id, progress, plan)
     except ApifyError as exc:
         raise ScrapeFailure(str(exc), stage="fetch") from exc
+    reasons = list(fetched.reasons)
 
-    # 4. Extract and validate, page by page.
-    accepted = []
+    # 4. Extract and validate, page by page, within the request budget.
+    usage = progress.usage = extraction.Usage(max_calls=settings.max_extraction_calls_per_scrape)
+    observed: list[extraction.ExtractedJob] = []
     rejected: list[dict] = []
-    raw_count = 0
-    truncated = False
-    for page in loaded:
-        text = page.text.strip()
-        if not text:
-            continue
-        if len(text) > MAX_EXTRACTION_CHARS:
-            truncated = True
-            log.warning(
-                "Page %s has %d characters; only the first %d are extracted",
-                page.url, len(text), MAX_EXTRACTION_CHARS,
-            )
-            text = text[:MAX_EXTRACTION_CHARS]
+    raw_count = unresolved_links = chunks = chunks_read = 0
+    for index, page in enumerate(fetched.loaded):
         try:
-            raw_jobs = await extraction.extract_jobs(
-                page_url=page.loaded_url or page.url or url,
-                page_text=text,
-                system_prompt=system_prompt,
+            result = await extraction.extract_page(page, system_prompt=system_prompt, usage=usage)
+        except extraction.FatalExtractionError as exc:
+            if not observed:
+                raise ScrapeFailure(str(exc), stage="extract") from exc
+            # Keep what was read before the failure, and say what was not.
+            reasons.append(
+                _reason("extraction_failed", f"Reading stopped at {page.source_url}: {exc}")
             )
-        except extraction.ExtractionError as exc:
-            raise ScrapeFailure(str(exc), stage="extract") from exc
-        raw_count += len(raw_jobs)
-        report = extraction.validate_jobs(raw_jobs)
-        accepted.extend(report.accepted)
-        rejected.extend(report.rejected)
+            break
+        observed.extend(result.jobs)
+        rejected.extend(result.rejected)
+        reasons.extend(result.problems)
+        raw_count += result.raw_count
+        unresolved_links += result.unresolved_links
+        chunks += result.chunks
+        chunks_read += result.chunks_read
+        unread = len(fetched.loaded) - index - 1
+        if usage.exhausted and unread:
+            if not any(p["code"] == "extraction_call_limit" for p in result.problems):
+                reasons.append(
+                    _reason(
+                        "extraction_call_limit",
+                        f"The limit of {usage.max_calls} Claude requests per scrape "
+                        "was reached.",
+                    )
+                )
+            reasons.append(
+                _reason(
+                    "pages_unread",
+                    f"{unread} further page(s) were loaded but not read because of "
+                    "that limit.",
+                )
+            )
+            break
+
+    if chunks_read == 0:
+        # Pages were loaded but not one piece of text could be read: that is
+        # a failure, not a partial result with nothing in it.
+        problem = next(
+            (r["message"] for r in reasons if r["code"] in _EXTRACTION_PROBLEMS),
+            "No page text could be read.",
+        )
+        raise ScrapeFailure(problem, stage="extract")
+
+    jobs = extraction.merge_observations(observed)
 
     # 5. Persist and close — only if this run is still the target's run.
     if not await db.scrape_targets.find_one(_owned(target_id, claim_id), {"_id": 1}):
@@ -425,7 +660,15 @@ async def _scrape(
             "before it could store results; nothing was written.",
             stage="superseded",
         )
-    new_count = await _store_new_jobs(db, target, target_id, accepted)
+    new_count = await _store_new_jobs(db, target, target_id, jobs)
+
+    status = "partial" if reasons else "completed"
+    summary = None
+    if reasons:
+        summary = "Partial result: " + reasons[0]["message"].splitlines()[0]
+        if len(reasons) > 1:
+            summary += f" (+{len(reasons) - 1} more — see the session)"
+        log.warning("Scrape of target %s is partial: %s", target_id, [r["code"] for r in reasons])
 
     now = utcnow()
     job_count = await db.job_postings.count_documents({"target_id": target_id})
@@ -434,8 +677,9 @@ async def _scrape(
         {
             "$set": {
                 "last_scraped_at": now,
-                "status": "completed",
-                "last_error": None,
+                "status": status,
+                "last_error": summary,
+                "last_notices": fetched.notices,
                 "job_count": job_count,
             },
             "$inc": {"scrape_count": 1},
@@ -447,15 +691,24 @@ async def _scrape(
         {
             "$set": {
                 "completed_at": now,
-                "status": "completed",
-                "jobs_found": len(accepted),
+                "status": status,
+                "partial_reasons": reasons,
+                "notices": fetched.notices,
+                "jobs_found": len(jobs),
                 "new_jobs": new_count,
                 "jobs_extracted": raw_count,
                 "jobs_rejected": len(rejected),
                 "rejections": rejected[:MAX_STORED_REJECTIONS],
-                "pages_loaded": len(loaded),
-                "pages_failed": len(failed),
-                "text_truncated": truncated,
+                "links_unresolved": unresolved_links,
+                "pages_loaded": len(fetched.loaded),
+                "pages_failed": len(fetched.failed),
+                "pages": [
+                    {"url": p.source_url, "kind": p.kind, "chars": len(p.text)}
+                    for p in fetched.loaded
+                ][:200],
+                "extraction_chunks": chunks,
+                "extraction_chunks_read": chunks_read,
+                **_usage_fields(usage),
                 "token_source": token_source,
             }
         },

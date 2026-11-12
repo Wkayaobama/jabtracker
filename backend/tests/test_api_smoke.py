@@ -146,23 +146,38 @@ async def test_sessions_listing_stats_and_delete(client, db):
                 {"target_id": "t1", "status": "error", "triggered_by": "manual",
                  "new_jobs": 0, "started_at": now - timedelta(minutes=5),
                  "error": "boom"},
+                {"target_id": "t2", "status": "partial", "triggered_by": "manual",
+                 "new_jobs": 3, "jobs_found": 3, "started_at": now - timedelta(minutes=9),
+                 "completed_at": now - timedelta(minutes=8),
+                 "partial_reasons": [{"code": "listing_page_limit", "message": "Stopped after 2 listing page(s)"}]},
             ]
         )
     ).inserted_ids
 
     listing = (await client.get("/api/sessions", headers=AUTH)).json()
-    assert listing["total"] == 2 and listing["sessions"][0]["status"] == "completed"
+    assert listing["total"] == 3 and listing["sessions"][0]["status"] == "completed"
     assert (await client.get("/api/sessions?status=error", headers=AUTH)).json()["total"] == 1
+    assert (await client.get("/api/sessions?status=partial", headers=AUTH)).json()["total"] == 1
     assert (await client.get("/api/sessions?triggered_by=cron", headers=AUTH)).json()["total"] == 1
 
+    # A partial run is counted as what it is: neither a complete run nor an error.
     stats = (await client.get("/api/sessions/stats", headers=AUTH)).json()
     assert stats == {
-        "total": 2, "completed": 1, "errors": 1, "cron_runs": 1, "manual_runs": 1,
-        "total_new_jobs": 4, "success_rate": 50.0,
+        "total": 3, "completed": 1, "partial": 1, "errors": 1, "cron_runs": 1, "manual_runs": 2,
+        "total_new_jobs": 7, "success_rate": 33.3,
     }
+    overview = (await client.get("/api/monitor/overview", headers=AUTH)).json()
+    assert (overview["completed_sessions"], overview["partial_sessions"], overview["error_sessions"]) == (1, 1, 1)
+    perf = {row["target_id"]: row for row in (await client.get("/api/monitor/target-perf", headers=AUTH)).json()}
+    assert perf["t2"]["partial"] == 1 and perf["t2"]["completed"] == 0 and perf["t1"]["partial"] == 0
+    audit = (await client.get("/api/monitor/audit", headers=AUTH)).json()
+    events = audit["events"] if isinstance(audit, dict) else audit
+    partial_event = next(event for event in events if event["type"] == "scrape_partial")
+    assert partial_event["severity"] == "warning"
+    assert "Scan incomplete — 3 jobs found, 3 new. Stopped after 2 listing page(s)" == partial_event["message"]
 
     assert (await client.delete(f"/api/sessions/{ids[0]}", headers=AUTH)).status_code == 204
-    assert await db.agent_sessions.count_documents({}) == 1
+    assert await db.agent_sessions.count_documents({}) == 2
     assert (await client.delete("/api/sessions", headers=AUTH)).status_code == 204
     assert await db.agent_sessions.count_documents({}) == 0
 
