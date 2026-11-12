@@ -40,6 +40,14 @@ interface Session {
   new_jobs: number;
   error: string | null;
   triggered_by: 'manual' | 'cron';
+  // Present on runs recorded by the Apify pipeline.
+  apify_run_url?: string | null;
+  apify_run_status?: string | null;
+  pages_loaded?: number;
+  pages_failed?: number;
+  jobs_rejected?: number;
+  rejections?: { reason: string; record: string }[];
+  text_truncated?: boolean;
 }
 
 interface Stats {
@@ -139,7 +147,9 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                 </>
               )}
               {session.status === 'error' && session.error && (
-                <span className="text-xs text-destructive truncate max-w-xs">{session.error}</span>
+                <span className="text-xs text-destructive truncate max-w-xs">
+                  {session.error.split('\n')[0]}
+                </span>
               )}
             </div>
           </div>
@@ -184,10 +194,52 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                 {session.prompt_used}
               </pre>
             </div>
+            {(session.apify_run_url || session.pages_loaded !== undefined) && (
+              <div>
+                <p className="text-xs font-medium text-muted-foreground mb-1">Apify run</p>
+                <p className="text-xs text-foreground flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {session.apify_run_status && <span>{session.apify_run_status}</span>}
+                  {session.pages_loaded !== undefined && (
+                    <span>
+                      {session.pages_loaded} page{session.pages_loaded !== 1 ? 's' : ''} loaded
+                      {session.pages_failed ? `, ${session.pages_failed} failed` : ''}
+                    </span>
+                  )}
+                  {session.apify_run_url && (
+                    <a
+                      href={session.apify_run_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-primary hover:underline"
+                    >
+                      Open in Apify console
+                    </a>
+                  )}
+                </p>
+              </div>
+            )}
+            {!!session.jobs_rejected && (
+              <div>
+                <p className="text-xs font-medium text-muted-foreground mb-1">
+                  {session.jobs_rejected} extracted record{session.jobs_rejected !== 1 ? 's' : ''} rejected
+                  by validation (not stored)
+                </p>
+                <ul className="text-xs text-muted-foreground list-disc list-inside">
+                  {(session.rejections ?? []).map((r, i) => (
+                    <li key={i}>{r.reason}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {session.text_truncated && (
+              <p className="text-xs text-yellow-700 dark:text-yellow-400">
+                The page was longer than the extraction limit; postings near the end may be missing.
+              </p>
+            )}
             {session.error && (
               <div>
                 <p className="text-xs font-medium text-destructive mb-1">Error</p>
-                <p className="text-xs bg-destructive/10 text-destructive rounded-md px-3 py-2 font-mono">
+                <p className="text-xs bg-destructive/10 text-destructive rounded-md px-3 py-2 font-mono whitespace-pre-wrap break-words">
                   {session.error}
                 </p>
               </div>

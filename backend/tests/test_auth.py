@@ -256,7 +256,7 @@ async def test_stored_secrets_are_encrypted_and_resolved_server_side(client, db)
     assert await vault.get_secret(db, "APIFY_TOKEN") == "apify_api_plain"
 
     # The scraper resolves it without it ever leaving the server.
-    from app.routes.apify_scraper import resolve_apify_token
+    from app.scraping.pipeline import resolve_apify_token
 
     assert await resolve_apify_token(db) == ("apify_api_plain", "vault")
     status = await client.get("/api/scraper/apify-status", headers=AUTH)
@@ -366,7 +366,7 @@ async def test_anonymous_cannot_trigger_paid_operations(client, db, monkeypatch,
         calls.append(("chat", kwargs))
         yield "should never run"
 
-    monkeypatch.setattr("app.routes.scraper.run_apify_scrape", spy_scrape)
+    monkeypatch.setattr("app.routes.scraper.run_scrape", spy_scrape)
     monkeypatch.setattr("app.routes.documents.stream_chat", spy_stream_chat)
 
     run_one = await client.post(f"/api/scraper/run/{target_id}", json={"max_items": 500})

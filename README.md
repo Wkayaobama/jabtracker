@@ -121,6 +121,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 │   │   ├── error_tracker.py    # In-memory error ring buffer + middleware
 │   │   ├── analytics.py        # Telemetry
 │   │   ├── scheduler.py        # Cron loop for scheduled scrapes
+│   │   ├── scraping/           # Apify gateway, page function, extraction + validation, pipeline
 │   │   └── routes/             # jobs, targets, sessions, scraper, documents, monitor, agent_config
 │   ├── tests/                  # pytest suite (needs a MongoDB, see below)
 │   ├── Dockerfile
@@ -175,10 +176,13 @@ docker run --rm -d -p 127.0.0.1:27017:27017 mongo:7
 cd backend
 python3.12 -m venv .venv
 .venv/bin/pip install --require-hashes -r requirements-dev.txt
+.venv/bin/python -m playwright install chromium
 .venv/bin/pytest
 ```
 
 Set `TEST_MONGO_URL` to use a different MongoDB. Each test creates and drops its own database.
+
+No test calls Apify or Anthropic. The scraping tests run the real Apify and Anthropic SDKs against local stand-ins (`backend/tests/fakes/`), and the tests marked `browser` execute the Web Scraper page function (`backend/app/scraping/page_function.js`) in a real Chromium against a fixture job board. `pytest -m "not browser"` skips those if you have no browser installed.
 
 Frontend dependency changes (new entries in `package.json`):
 

@@ -65,6 +65,12 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("APIFY_TOKEN", "APIFY_API_KEY"),
     )
 
+    # Apify stops a run that is still going after this many seconds (the run
+    # then ends TIMED-OUT). Bounds both the wait and the cost of one scrape.
+    apify_run_timeout_secs: int = Field(default=600, ge=30, le=86_400)
+    # Memory for the run in MB. Unset uses the Actor's own default (4096).
+    apify_memory_mbytes: int | None = Field(default=None, ge=128, le=32_768)
+
     # Fernet-vault seed. Never derived from Anthropic / Apify keys so those
     # can rotate without destroying stored secrets. Generate once with:
     #   python -c "import secrets; print(secrets.token_urlsafe(32))"

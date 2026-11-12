@@ -1,26 +1,26 @@
-"""Scraper routes — thin layer over `apify_scraper.run_apify_scrape`.
+"""Scraper routes — thin layer over `app.scraping.pipeline.run_scrape`.
 
-The heavy lifting (Apify call → Claude extraction → Mongo persist) lives
-in `apify_scraper.py`. This module only exposes the HTTP surface:
+The heavy lifting (Apify run → Claude extraction → Mongo persist) lives in
+`app/scraping/`. This module only exposes the HTTP surface:
 
   POST /api/scraper/run/{target_id}    — fire a single-target scrape
   POST /api/scraper/run-all            — fire scrapes for every active target
   GET  /api/scraper/apify-status       — is the Apify token configured?
 
-All three accept `ApifyRunRequest(max_items=50)` as the body so the
-frontend can cap how many pages Apify crawls.
+The two POST routes accept `ApifyRunRequest(max_items=50)` as the body; it
+caps how many pages Apify may load (the Actor's `maxPagesPerCrawl`).
 """
 from bson import ObjectId
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.routes.apify_scraper import resolve_apify_token, run_apify_scrape
+from app.scraping.pipeline import APIFY_TOKEN_MISSING, resolve_apify_token, run_scrape
 
 router = APIRouter(prefix="/api/scraper", tags=["scraper"])
 
 
 class ApifyRunRequest(BaseModel):
-    max_items: int = 50
+    max_items: int = Field(default=50, ge=1, le=1000)
 
 
 @router.get("/apify-status")
@@ -54,18 +54,12 @@ async def trigger_scrape(
 
     token, _ = await resolve_apify_token(db)
     if not token:
-        raise HTTPException(
-            400,
-            detail=(
-                "Apify token not configured. Set APIFY_TOKEN in .env "
-                "or store it in the secrets vault under name APIFY_TOKEN."
-            ),
-        )
+        raise HTTPException(400, detail=APIFY_TOKEN_MISSING)
 
     await db.scrape_targets.update_one(
         {"_id": oid}, {"$set": {"status": "running", "last_error": None}}
     )
-    background_tasks.add_task(run_apify_scrape, db, target_id, body.max_items, "manual")
+    background_tasks.add_task(run_scrape, db, target_id, body.max_items, "manual")
     return {"message": "Scrape started", "target_id": target_id, "max_items": body.max_items}
 
 
@@ -79,13 +73,7 @@ async def trigger_all_scrapes(
 
     token, _ = await resolve_apify_token(db)
     if not token:
-        raise HTTPException(
-            400,
-            detail=(
-                "Apify token not configured. Set APIFY_TOKEN in .env "
-                "or store it in the secrets vault under name APIFY_TOKEN."
-            ),
-        )
+        raise HTTPException(400, detail=APIFY_TOKEN_MISSING)
 
     count = 0
     async for target in db.scrape_targets.find(
@@ -95,7 +83,7 @@ async def trigger_all_scrapes(
         await db.scrape_targets.update_one(
             {"_id": target["_id"]}, {"$set": {"status": "running", "last_error": None}}
         )
-        background_tasks.add_task(run_apify_scrape, db, tid, body.max_items, "manual")
+        background_tasks.add_task(run_scrape, db, tid, body.max_items, "manual")
         count += 1
     return {
         "message": f"Started scraping {count} active targets.",

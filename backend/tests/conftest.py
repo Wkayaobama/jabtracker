@@ -75,3 +75,78 @@ async def client(app):
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
         yield c
+
+
+# ---------------------------------------------------------------------------
+# Scraping doubles
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def anthropic_api(monkeypatch, app_settings):
+    """A real Anthropic SDK client wired to a local fake Messages API."""
+    from tests.fakes.anthropic_api import FakeAnthropicAPI
+
+    api = FakeAnthropicAPI()
+    client = api.client()
+    app_settings.anthropic_api_key = "sk-ant-test"
+    monkeypatch.setattr("app.scraping.extraction.get_client", lambda: client)
+    return api
+
+
+@pytest.fixture
+def use_gateway(monkeypatch, app_settings):
+    """Install an in-memory gateway for the pipeline: ``use_gateway(FakeGateway(...))``."""
+
+    def install(gateway):
+        app_settings.apify_token = "apify_api_test"
+        monkeypatch.setattr("app.scraping.pipeline.build_gateway", lambda token: gateway)
+        return gateway
+
+    return install
+
+
+@pytest.fixture
+def apify_platform(monkeypatch, app_settings):
+    """A local Apify API; the pipeline's real SDK-backed gateway talks to it."""
+    from app.scraping.apify_gateway import ApifyGateway
+    from tests.fakes.apify_platform import VALID_TOKEN, FakeApifyPlatform
+
+    platform = FakeApifyPlatform().start()
+    app_settings.apify_token = VALID_TOKEN
+    monkeypatch.setattr(
+        "app.scraping.pipeline.build_gateway",
+        lambda token: ApifyGateway(token, api_url=platform.api_url, max_retries=1, min_delay_between_retries_millis=1),
+    )
+    try:
+        yield platform
+    finally:
+        platform.stop()
+
+
+@pytest.fixture(scope="session")
+def job_site():
+    """The fixture job board, served on a local port."""
+    from tests.fakes.job_site import JobSiteServer
+
+    server = JobSiteServer().start()
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+@pytest_asyncio.fixture
+async def make_target(db):
+    """Insert a scrape target and return its id."""
+
+    async def create(url: str = "https://jobs.example.com/careers", **fields) -> str:
+        doc = {
+            "url": url, "name": "Example Careers", "description": "", "active": True,
+            "goal": "", "cron_enabled": False, "cron_interval_minutes": 1440,
+            "status": "running", "scrape_count": 0, "job_count": 0,
+            "last_error": None, "last_scraped_at": None, "cron_next_run": None,
+            **fields,
+        }
+        return str((await db.scrape_targets.insert_one(doc)).inserted_id)
+
+    return create

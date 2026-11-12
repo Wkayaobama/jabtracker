@@ -6,3 +6,8 @@
 
 pytest==9.2.0
 pytest-asyncio==1.4.1
+# Fails a hung test with a stack dump instead of stalling the whole run.
+pytest-timeout==2.4.0
+# Runs the Web Scraper page function in a real Chromium. After installing:
+#   python -m playwright install chromium
+playwright==1.63.0
