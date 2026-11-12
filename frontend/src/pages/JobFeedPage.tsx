@@ -39,10 +39,28 @@ interface Job {
   // The page this record was read from (a listing page, or the posting's own).
   source_url?: string;
   source_kind?: 'listing' | 'detail';
+  // Tracking over time: one record per posting for as long as it is followed.
+  active: boolean;
+  first_seen_at: string;
+  last_seen_at: string;
+  last_changed_at?: string;
+  inactive_since?: string;
+  changes?: JobChange[];
 }
+
+interface JobChange {
+  at: string;
+  field: string;
+  old: string | boolean;
+  new: string | boolean;
+}
+
+type StatusFilter = 'active' | 'inactive' | 'all';
 
 interface Stats {
   total_jobs: number;
+  active_jobs: number;
+  inactive_jobs: number;
   total_targets: number;
   active_targets: number;
   categories: { category: string; count: number }[];
@@ -77,10 +95,27 @@ function CategoryBadge({ category }: { category: string }) {
 function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
   const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  title: 'Title', company: 'Company', location: 'Location', salary_range: 'Salary', url: 'Link',
+};
+
+function describeChange(change: JobChange): string {
+  if (change.field === 'active') {
+    return change.new ? 'Listed again' : 'No longer listed';
+  }
+  const label = FIELD_LABELS[change.field] ?? change.field;
+  return `${label}: ${change.old} → ${change.new}`;
+}
+
+function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export default function JobFeedPage({ onOpenDocs }: Props) {
@@ -90,6 +125,8 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('All');
+  // Postings still on their board by default; closed ones are a click away.
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
   const [total, setTotal] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [docCounts, setDocCounts] = useState<Record<string, number>>({});
@@ -116,6 +153,7 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
     const params = new URLSearchParams();
     if (activeCategory && activeCategory !== 'All') params.set('category', activeCategory);
     if (search) params.set('search', search);
+    params.set('status', statusFilter);
     params.set('limit', '60');
     try {
       const res = await apiFetch(`/api/jobs?${params}`);
@@ -128,7 +166,7 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
   };
 
   useEffect(() => { fetchStats(); fetchDocCounts(); }, []);
-  useEffect(() => { fetchJobs({ showLoader: true }); }, [activeCategory, search]);
+  useEffect(() => { fetchJobs({ showLoader: true }); }, [activeCategory, search, statusFilter]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -178,7 +216,7 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
       {stats && (
         <div className="grid grid-cols-3 gap-4">
           {[
-            { label: 'Total Jobs', value: stats.total_jobs, icon: Briefcase },
+            { label: 'Open Jobs', value: stats.active_jobs ?? stats.total_jobs, icon: Briefcase },
             { label: 'Active Sources', value: stats.active_targets, icon: BookOpen },
             { label: 'Categories', value: stats.categories.length, icon: Tag },
           ].map(({ label, value, icon: Icon }) => (
@@ -215,6 +253,27 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
         </Button>
       </div>
 
+      {/* Still listed, or not */}
+      {stats && stats.total_jobs > 0 && (
+        <div className="flex gap-2 flex-wrap" role="tablist" aria-label="Posting status">
+          {([
+            ['active', 'Open', stats.active_jobs],
+            ['inactive', 'No longer listed', stats.inactive_jobs],
+            ['all', 'All', stats.total_jobs],
+          ] as [StatusFilter, string, number][]).map(([value, label, count]) => (
+            <button key={value} role="tab" aria-selected={statusFilter === value}
+              onClick={() => setStatusFilter(value)}
+              className={cn('inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors border',
+                statusFilter === value
+                  ? 'bg-foreground text-background border-foreground'
+                  : 'bg-background hover:bg-muted border-border text-muted-foreground')}>
+              {label}
+              <span className="tabular-nums opacity-70">{count ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Category filters */}
       {allCategories.length > 1 && (
         <div className="flex gap-2 flex-wrap">
@@ -246,9 +305,21 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
         <Card className="border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-16 gap-3">
             <Sparkles className="h-10 w-10 text-muted-foreground/40" />
-            <p className="font-medium text-sm">{search ? `No jobs matching "${search}"` : 'No jobs yet.'}</p>
+            <p className="font-medium text-sm">
+              {search
+                ? `No jobs matching "${search}"`
+                : statusFilter === 'inactive'
+                  ? 'No postings have dropped off their boards.'
+                  : stats && stats.total_jobs > 0
+                    ? 'No open jobs in this view.'
+                    : 'No jobs yet.'}
+            </p>
             <p className="text-xs text-muted-foreground">
-              {search ? 'Try a different search term.' : 'Head to URL Manager and add job board URLs, then click Scan.'}
+              {search
+                ? 'Try a different search term.'
+                : stats && stats.total_jobs > 0
+                  ? 'Switch between Open, No longer listed and All above.'
+                  : 'Head to URL Manager and add job board URLs, then click Scan.'}
             </p>
             {search && <Button size="sm" variant="outline" onClick={clearSearch}>Clear search</Button>}
           </CardContent>
@@ -259,8 +330,10 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
           <div className="grid gap-3">
             {jobs.map((job) => {
               const docCount = docCounts[job.id] ?? 0;
+              const history = job.changes ?? [];
+              const edits = history.filter((c) => c.field !== 'active');
               return (
-                <Card key={job.id} className="hover:shadow-md transition-shadow">
+                <Card key={job.id} className={cn('hover:shadow-md transition-shadow', !job.active && 'opacity-70')}>
                   <CardContent className="p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex-1 min-w-0">
@@ -268,6 +341,22 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="font-semibold text-sm leading-snug">{job.title}</h3>
                           <CategoryBadge category={job.category ?? 'Other'} />
+                          {!job.active && (
+                            <span
+                              className="inline-flex items-center rounded-full bg-muted text-muted-foreground px-2 py-0.5 text-[11px] font-medium"
+                              title={job.inactive_since ? `Not on its board since ${shortDate(job.inactive_since)}` : undefined}
+                            >
+                              No longer listed
+                            </span>
+                          )}
+                          {job.active && edits.length > 0 && job.last_changed_at && (
+                            <span
+                              className="inline-flex items-center rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 px-2 py-0.5 text-[11px] font-medium"
+                              title={describeChange(edits[edits.length - 1])}
+                            >
+                              Updated {timeAgo(job.last_changed_at)}
+                            </span>
+                          )}
                           {docCount > 0 && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 text-primary px-2 py-0.5 text-[11px] font-medium">
                               <Paperclip className="h-2.5 w-2.5" />
@@ -326,8 +415,29 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
                             ) : job.target_name}
                           </span>
                           {job.posted_at && <span className="text-[11px] text-muted-foreground">posted {job.posted_at}</span>}
-                          <span className="text-[11px] text-muted-foreground ml-auto">scraped {timeAgo(job.scraped_at)}</span>
+                          <span className="text-[11px] text-muted-foreground ml-auto">
+                            first seen {timeAgo(job.first_seen_at ?? job.scraped_at)}
+                            {' · '}
+                            {job.active ? 'last seen' : 'last listed'} {timeAgo(job.last_seen_at ?? job.scraped_at)}
+                          </span>
                         </div>
+
+                        {/* What changed since it was first seen */}
+                        {history.length > 0 && (
+                          <details className="mt-2">
+                            <summary className="text-[11px] text-muted-foreground cursor-pointer select-none">
+                              History ({history.length})
+                            </summary>
+                            <ul className="mt-1 space-y-0.5">
+                              {[...history].reverse().map((change, i) => (
+                                <li key={i} className="text-[11px] text-muted-foreground break-words">
+                                  <span className="text-foreground">{shortDate(change.at)}</span>{' '}
+                                  {describeChange(change)}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
                       </div>
 
                       {/* Actions */}

@@ -215,6 +215,71 @@ async def test_paginated_board_with_limits_through_the_ui(
     assert page.failed_api_calls == []
 
 
+async def test_changes_and_closed_postings_are_visible_in_the_ui(
+    page, live_site, db, job_site, apify_platform, anthropic_api
+):
+    """Scan, let the board change, scan twice more: the feed must show the
+    new salary with its history, and the closed posting as no longer listed
+    — not as a duplicate, and not silently dropped."""
+    from dataclasses import replace
+
+    apify_platform.execute_runs_in_browser()
+    backend, designer, sales, sre = JOBS
+    board, original = job_site.board, job_site.board.jobs
+    await unlock(page, live_site)
+    await tab(page, "URL Manager").click()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Fixture Board")
+    await page.fill("#f-url", job_site.url("/careers"))
+    await page.get_by_role("button", name="Add Target").click()
+    card = page.locator("div.rounded-xl", has_text="Fixture Board").last
+
+    async def scan(expected_scans: int):
+        await card.get_by_title("Scan now").click()
+        await expect(card.get_by_text(f"{expected_scans} scans total")).to_be_visible(timeout=60_000)
+
+    try:
+        await scan(1)
+        board.jobs = (replace(backend, salary="€90k–€110k"), designer, sre)   # sales closes
+        await scan(2)
+        await scan(3)
+    finally:
+        board.jobs = original
+
+    await expect(card.get_by_text("3 jobs (+1 no longer listed)")).to_be_visible()
+
+    # --- the feed: open postings by default -------------------------------------
+    await tab(page, "Job Feed").click()
+    await expect(page.get_by_role("tab", name="Open 3")).to_have_attribute("aria-selected", "true")
+    await expect(page.get_by_text("Showing 3 of 3 jobs")).to_be_visible()
+    await expect(page.get_by_role("heading", name=sales.title)).to_have_count(0)
+
+    updated = page.locator("div.rounded-xl", has=page.get_by_role("heading", name=backend.title))
+    await expect(updated.get_by_text("€90k–€110k", exact=True)).to_be_visible()
+    await expect(updated.get_by_text("Updated", exact=False).first).to_be_visible()
+    await updated.get_by_text("History (1)").click()
+    await expect(updated.get_by_text("Salary: €80k–€100k → €90k–€110k")).to_be_visible()
+
+    # --- the closed posting is kept, and labelled ----------------------------------
+    await page.get_by_role("tab", name="No longer listed 1").click()
+    closed = page.locator("div.rounded-xl", has=page.get_by_role("heading", name=sales.title))
+    await expect(closed).to_be_visible()
+    await expect(closed.get_by_text("No longer listed", exact=True)).to_be_visible()
+    await expect(page.get_by_text("Showing 1 of 1 job")).to_be_visible()
+    await page.get_by_role("tab", name="All 4").click()
+    await expect(page.get_by_text("Showing 4 of 4 jobs")).to_be_visible()
+
+    # --- the session log says what each run did to the records -----------------------
+    await tab(page, "Sessions").click()
+    latest = page.locator("div.rounded-xl", has_text="Fixture Board").first
+    await expect(latest.get_by_text("1 no longer listed")).to_be_visible()
+    await latest.click()
+    await expect(latest.get_by_text("1 not on the board this time, 1 now marked inactive")).to_be_visible()
+
+    assert page.failed_api_calls == []
+    assert await db.job_postings.count_documents({}) == 4
+
+
 async def test_a_bad_posting_pattern_is_refused_in_the_form(page, live_site, db, job_site):
     await unlock(page, live_site)
     await tab(page, "URL Manager").click()

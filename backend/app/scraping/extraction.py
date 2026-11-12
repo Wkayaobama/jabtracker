@@ -27,6 +27,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 
 from app.claude_examples import get_client
 from app.config import settings
+from app.scraping import identity
 from app.scraping.apify_gateway import PageRecord
 
 CATEGORIES = [
@@ -211,16 +212,17 @@ class ExtractedJob(BaseModel):
         return tags[:MAX_TAGS]
 
     @property
-    def text_key(self) -> tuple:
-        return (self.title.lower(), self.company.lower(), self.location.lower())
+    def text_key(self) -> str:
+        return identity.text_key(self.title, self.company, self.location)
 
     @property
-    def merge_key(self) -> tuple:
-        """Same posting seen twice in one scrape (overlapping chunks, or the
-        listing and the posting's own page)."""
-        if self.url:
-            return ("url", self.url)
-        return ("text", *self.text_key)
+    def merge_key(self) -> str:
+        """What makes this the same posting as another reading — within one
+        scrape (overlapping chunks, the listing and the posting's own page)
+        and across scrapes. See ``identity.py``."""
+        return identity.identity_of(
+            url=self.url, title=self.title, company=self.company, location=self.location
+        ).key
 
 
 @dataclass
@@ -308,19 +310,19 @@ def _without_repeats(report: ValidationReport) -> list[ExtractedJob]:
     or a wrong reference): both are kept, without the link. Within one reply
     "the same title" is meant strictly — when in doubt, nothing is dropped.
     """
-    by_url: dict[str, list[ExtractedJob]] = {}
+    by_link: dict[str, list[ExtractedJob]] = {}
     for job in report.accepted:
         if job.url:
-            by_url.setdefault(job.url, []).append(job)
+            by_link.setdefault(job.merge_key, []).append(job)
     shared = {
-        url for url, jobs in by_url.items()
+        key for key, jobs in by_link.items()
         if len({tuple(_title_words(job.title)) for job in jobs}) > 1
     }
 
     kept: list[ExtractedJob] = []
-    seen: set[tuple] = set()
+    seen: set[str] = set()
     for job in report.accepted:
-        if job.url in shared:
+        if job.url and job.merge_key in shared:
             job = job.model_copy(update={"url": ""})
             report.unresolved_links += 1
         if job.merge_key in seen:
@@ -364,16 +366,19 @@ def merge_observations(jobs: list[ExtractedJob]) -> list[ExtractedJob]:
     merged, because that would drop one of them. The reading taken from that
     page itself keeps the link; the others are kept without it.
     """
-    by_url: dict[str, list[ExtractedJob]] = {}
+    # Two addresses of one posting (tracking parameters, a different slug
+    # around the same posting ID) are one link: readings are grouped by
+    # identity, not by the literal URL.
+    by_link: dict[str, list[ExtractedJob]] = {}
     unlinked: list[ExtractedJob] = []
     for job in jobs:
         if job.url:
-            by_url.setdefault(job.url, []).append(job)
+            by_link.setdefault(job.merge_key, []).append(job)
         else:
             unlinked.append(job)
 
     linked: list[ExtractedJob] = []
-    for url, readings in by_url.items():
+    for readings in by_link.values():
         own_page = next((job for job in readings if job.source_kind == "detail"), None)
         anchor = own_page or readings[0]
         same = [job for job in readings if job is not anchor and same_title(job.title, anchor.title)]
@@ -391,11 +396,11 @@ def merge_observations(jobs: list[ExtractedJob]) -> list[ExtractedJob]:
     # that posting seen again with its link missing (cut off at the edge of a
     # chunk, or not attached by the model), not another posting. If it matches
     # several linked postings it is one of them, and adds nothing.
-    linked_at: dict[tuple, list[int]] = {}
+    linked_at: dict[str, list[int]] = {}
     for index, job in enumerate(linked):
         linked_at.setdefault(job.text_key, []).append(index)
 
-    by_text: dict[tuple, ExtractedJob] = {}
+    by_text: dict[str, ExtractedJob] = {}
     for job in unlinked:
         matches = linked_at.get(job.text_key)
         if matches:

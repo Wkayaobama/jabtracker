@@ -80,6 +80,11 @@ async def ensure_indexes(db) -> None:
     await db.job_postings.create_index("target_id")
     await db.job_postings.create_index("category")
     await db.job_postings.create_index("scraped_at")
+    # One record per posting: identities for records that predate them, then
+    # the unique index that keeps it that way.
+    from app.scraping import store
+
+    await store.prepare_collection(db)
     await db.job_postings.create_index([("title", "text"), ("company", "text")])
     await db.agent_sessions.create_index("target_id")
     await db.agent_sessions.create_index("started_at")

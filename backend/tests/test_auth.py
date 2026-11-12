@@ -420,4 +420,7 @@ async def test_rejected_requests_never_reach_the_database(client, db):
     for _ in range(5):
         await client.get("/api/jobs")
         await client.post("/api/secrets", json={"variable_name": "A", "value": "b"})
-    assert await db.list_collection_names() == []
+    # The collections exist (their indexes are created at startup); none of
+    # them, and no collection made on the fly, holds a single document.
+    written = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+    assert all(count == 0 for count in written.values()), written

@@ -7,7 +7,9 @@
     3. Require the run to have finished properly and to have produced text.
     4. Read every page with Claude — in chunks when a page is long — and
        validate every record.
-    5. Store new postings and close the session.
+    5. Store what was seen (``store.py``: new postings inserted, known ones
+       refreshed) and, if the scrape covered the whole board, count a miss
+       for the postings it did not see. Then close the session.
 
 A scrape ends in exactly one of three states, recorded on both its session
 and its target:
@@ -29,7 +31,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -38,7 +39,7 @@ from bson import ObjectId
 
 from app import vault
 from app.config import settings
-from app.scraping import budget, crawl_plan, extraction
+from app.scraping import budget, crawl_plan, extraction, store
 from app.scraping.apify_gateway import (
     ApifyError,
     ApifyGateway,
@@ -55,6 +56,7 @@ log = logging.getLogger(__name__)
 WAIT_GRACE_SECS = 60
 
 MAX_STORED_REJECTIONS = 10
+MAX_STORED_CHANGES = 50
 
 _EXTRACTION_PROBLEMS = {"extraction_failed", "output_limit", "extraction_call_limit"}
 
@@ -144,6 +146,10 @@ class _Fetched:
     reasons: list[dict[str, str]] = field(default_factory=list)
     # Things worth telling the operator that do not make the result partial.
     notices: list[str] = field(default_factory=list)
+    # False when the board visibly continues beyond what the target covers
+    # (a single-page target whose page has a "next" link). The result is
+    # then no proof that an unseen posting is gone.
+    covers_whole_board: bool = True
 
 
 def _reason(code: str, message: str) -> dict[str, str]:
@@ -285,11 +291,13 @@ async def _fetch_pages(db, session_id, progress: _Progress, plan: CrawlPlan) -> 
             stage="fetch",
         )
 
+    continues = _continues_elsewhere(plan, loaded)
     return _Fetched(
         loaded=_in_reading_order(loaded),
         failed=failed,
         reasons=reasons + _crawl_limit_reasons(plan, loaded, failed),
-        notices=_notices(plan, loaded),
+        notices=_notices(plan, loaded, continues),
+        covers_whole_board=continues is None,
     )
 
 
@@ -370,15 +378,21 @@ def _crawl_limit_reasons(
     return reasons
 
 
-def _notices(plan: CrawlPlan, loaded: list[PageRecord]) -> list[str]:
+def _continues_elsewhere(plan: CrawlPlan, loaded: list[PageRecord]) -> str | None:
+    """For a single-page target: the next page its page links to, if any."""
+    if plan.follows_pagination:
+        return None
+    return next((p.next_url for p in loaded if p.kind == "listing" and p.next_url), None)
+
+
+def _notices(plan: CrawlPlan, loaded: list[PageRecord], continues: str | None) -> list[str]:
     notices = []
-    if not plan.follows_pagination:
-        hinted = next((p for p in loaded if p.kind == "listing" and p.next_url), None)
-        if hinted:
-            notices.append(
-                f"This page links to a next page ({hinted.next_url}). If the listing "
-                "continues there, set the target type to “Paginated listing”."
-            )
+    if continues:
+        notices.append(
+            f"This page links to a next page ({continues}). If the listing continues "
+            "there, set the target type to “Paginated listing”. Until then, postings "
+            "that drop off this page are not marked inactive."
+        )
     omitted = sum(p.links_omitted for p in loaded)
     if omitted:
         notices.append(
@@ -386,38 +400,6 @@ def _notices(plan: CrawlPlan, loaded: list[PageRecord]) -> list[str]:
             "postings there may lack a URL."
         )
     return notices
-
-
-# ---------------------------------------------------------------------------
-# Store
-# ---------------------------------------------------------------------------
-
-async def _store_new_jobs(db, target: dict, target_id: str, jobs) -> int:
-    """Insert postings not already stored for this target (same title and
-    company, case-insensitively). Returns the number inserted."""
-    new_count = 0
-    for job in jobs:
-        exists = await db.job_postings.find_one(
-            {
-                "target_id": target_id,
-                "title": {"$regex": f"^{re.escape(job.title)}$", "$options": "i"},
-                "company": {"$regex": f"^{re.escape(job.company)}$", "$options": "i"},
-            }
-        )
-        if exists:
-            continue
-        await db.job_postings.insert_one(
-            {
-                **job.model_dump(),
-                "target_id": target_id,
-                "target_name": target.get("name", ""),
-                "target_url": target["url"],
-                "scraped_at": utcnow(),
-                "fetcher": "apify",
-            }
-        )
-        new_count += 1
-    return new_count
 
 
 # ---------------------------------------------------------------------------
@@ -660,9 +642,25 @@ async def _scrape(
             "before it could store results; nothing was written.",
             stage="superseded",
         )
-    new_count = await _store_new_jobs(db, target, target_id, jobs)
+    now = utcnow()
+    stored = await store.record_observations(db, target, target_id, jobs, run_id=claim_id, now=now)
 
     status = "partial" if reasons else "completed"
+    # Only a scrape that covered the whole board says anything about the
+    # postings it did not see.
+    if status != "completed":
+        inactive_check, swept = "skipped_partial", store.SweepReport()
+    elif not fetched.covers_whole_board:
+        inactive_check, swept = "skipped_board_continues", store.SweepReport()
+    else:
+        inactive_check = "done"
+        swept = await store.sweep_missing(db, target_id, run_id=claim_id, now=now)
+        if swept.missed:
+            fetched.notices.append(
+                f"{swept.missed} posting(s) stored for this target were not on the board "
+                f"this time; {swept.deactivated} of them are now marked inactive (a posting "
+                f"is, after {settings.inactive_after_missed_runs} complete scans without it)."
+            )
     summary = None
     if reasons:
         summary = "Partial result: " + reasons[0]["message"].splitlines()[0]
@@ -670,8 +668,7 @@ async def _scrape(
             summary += f" (+{len(reasons) - 1} more — see the session)"
         log.warning("Scrape of target %s is partial: %s", target_id, [r["code"] for r in reasons])
 
-    now = utcnow()
-    job_count = await db.job_postings.count_documents({"target_id": target_id})
+    active_count, inactive_count = await store.counts(db, target_id)
     await db.scrape_targets.update_one(
         _owned(target_id, claim_id),
         {
@@ -680,7 +677,8 @@ async def _scrape(
                 "status": status,
                 "last_error": summary,
                 "last_notices": fetched.notices,
-                "job_count": job_count,
+                "job_count": active_count,
+                "inactive_job_count": inactive_count,
             },
             "$inc": {"scrape_count": 1},
             "$unset": {"run": ""},
@@ -695,7 +693,16 @@ async def _scrape(
                 "partial_reasons": reasons,
                 "notices": fetched.notices,
                 "jobs_found": len(jobs),
-                "new_jobs": new_count,
+                "new_jobs": stored.new,
+                "jobs_updated": stored.updated,
+                "jobs_reactivated": stored.reactivated,
+                "jobs_missed": swept.missed,
+                "jobs_deactivated": swept.deactivated,
+                "inactive_check": inactive_check,
+                "job_changes": [
+                    {**change, "old": str(change["old"])[:200], "new": str(change["new"])[:200]}
+                    for change in stored.changes[:MAX_STORED_CHANGES]
+                ],
                 "jobs_extracted": raw_count,
                 "jobs_rejected": len(rejected),
                 "rejections": rejected[:MAX_STORED_REJECTIONS],

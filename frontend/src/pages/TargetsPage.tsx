@@ -40,6 +40,7 @@ interface ScrapeTarget {
   status: 'idle' | 'running' | 'completed' | 'partial' | 'error';
   scrape_count: number;
   job_count: number;
+  inactive_job_count: number;
   last_scraped_at: string | null;
   last_error: string | null;
   last_notices: string[];
@@ -635,6 +636,7 @@ export default function TargetsPage() {
                     <div className="flex items-center gap-4 mt-2">
                       <span className="text-xs text-muted-foreground">
                         <span className="font-medium text-foreground">{t.job_count ?? 0}</span> jobs
+                        {t.inactive_job_count > 0 && ` (+${t.inactive_job_count} no longer listed)`}
                       </span>
                       <span className="text-xs text-muted-foreground">Last scan: {fmt(t.last_scraped_at)}</span>
                       {t.scrape_count > 0 && (

@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     daily_page_budget: int = Field(default=2000, ge=0)
     daily_extraction_call_budget: int = Field(default=1000, ge=0)
 
+    # --- Tracking over time ----------------------------------------------
+    # A posting is marked inactive after it was missing from this many
+    # complete scrapes of its target in a row. Partial and failed scrapes
+    # never count.
+    inactive_after_missed_runs: int = Field(default=2, ge=1, le=100)
+
     # --- Scheduling and supervision -------------------------------------
     # How often the scheduler looks for due targets and stale runs.
     scheduler_tick_seconds: float = Field(default=60.0, gt=0)

@@ -129,6 +129,7 @@ def _serialize(doc: dict) -> dict:
     doc.setdefault("max_detail_pages", crawl_plan.DEFAULT_MAX_DETAIL_PAGES)
     doc.setdefault("next_page_selector", "")
     doc.setdefault("last_notices", [])
+    doc.setdefault("inactive_job_count", 0)
     return doc
 
 

@@ -54,6 +54,11 @@ async def db():
         )
     name = f"jabtracker_test_{uuid.uuid4().hex[:12]}"
     try:
+        # The same indexes as a running backend, so the constraints the app
+        # relies on (one record per posting, one target per URL) are in force.
+        from app.database import ensure_indexes
+
+        await ensure_indexes(client[name])
         yield client[name]
     finally:
         await client.drop_database(name)

@@ -52,7 +52,21 @@ interface Session {
   input_tokens?: number;
   output_tokens?: number;
   links_unresolved?: number;
+  // What the run meant for the stored records.
+  jobs_updated?: number;
+  jobs_reactivated?: number;
+  jobs_missed?: number;
+  jobs_deactivated?: number;
+  inactive_check?: 'done' | 'skipped_partial' | 'skipped_board_continues';
+  job_changes?: { title: string; field: string; old: string; new: string }[];
 }
+
+const INACTIVE_CHECK_NOTE: Record<string, string> = {
+  skipped_partial:
+    'This run was partial, so postings it did not see were not counted as missing.',
+  skipped_board_continues:
+    'The board continues beyond this page, so postings this run did not see were not counted as missing.',
+};
 
 interface Stats {
   total: number;
@@ -154,6 +168,14 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                   <span className="text-xs text-green-600 dark:text-green-400 font-medium">
                     +{session.new_jobs} new
                   </span>
+                  {!!session.jobs_updated && (
+                    <span className="text-xs text-muted-foreground">{session.jobs_updated} updated</span>
+                  )}
+                  {!!session.jobs_deactivated && (
+                    <span className="text-xs text-muted-foreground">
+                      {session.jobs_deactivated} no longer listed
+                    </span>
+                  )}
                 </>
               )}
               {session.status === 'partial' && session.partial_reasons?.[0] && (
@@ -249,6 +271,37 @@ function SessionRow({ session, onDelete }: { session: Session; onDelete: (id: st
                     </a>
                   )}
                 </p>
+              </div>
+            )}
+            {session.inactive_check !== undefined && (
+              <div>
+                <p className="text-xs font-medium text-muted-foreground mb-1">Records</p>
+                <p className="text-xs text-foreground flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>{session.new_jobs} new</span>
+                  <span>{session.jobs_updated ?? 0} updated</span>
+                  {!!session.jobs_reactivated && <span>{session.jobs_reactivated} listed again</span>}
+                  {session.inactive_check === 'done' && (
+                    <span>
+                      {session.jobs_missed ?? 0} not on the board this time
+                      {session.jobs_deactivated ? `, ${session.jobs_deactivated} now marked inactive` : ''}
+                    </span>
+                  )}
+                </p>
+                {session.inactive_check !== 'done' && (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {INACTIVE_CHECK_NOTE[session.inactive_check]}
+                  </p>
+                )}
+                {!!session.job_changes?.length && (
+                  <ul className="mt-1 text-xs text-muted-foreground list-disc list-inside">
+                    {session.job_changes.map((change, i) => (
+                      <li key={i} className="break-words">
+                        <span className="text-foreground">{change.title}</span> — {change.field.replace('_', ' ')}:{' '}
+                        {change.old} → {change.new}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
             {session.extraction_calls !== undefined && (

@@ -386,7 +386,7 @@ async def test_unexpected_crash_is_recorded_as_an_error(db, scrape, make_target,
     async def explode(*args, **kwargs):
         raise KeyError("boom")
 
-    monkeypatch.setattr(pipeline, "_store_new_jobs", explode)
+    monkeypatch.setattr(pipeline.store, "record_observations", explode)
     target_id = await make_target(URL)
 
     await scrape(target_id)

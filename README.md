@@ -78,6 +78,7 @@ Configuration lives in `.env` at the repo root.
 | `BACKEND_PORT` | Host port the backend binds to. | No (defaults to `8000`) |
 | `BIND_ADDRESS` | Host address the two ports are published on. | No (defaults to `127.0.0.1`) |
 | `CORS_ALLOWED_ORIGINS` | Extra browser origins allowed to call the API, comma-separated. Wildcards are rejected. | No (defaults to none) |
+| `INACTIVE_AFTER_MISSED_RUNS` | Complete scans in a row a posting must be missing from before it is marked inactive — see [How jobs are tracked over time](#how-jobs-are-tracked-over-time). | No (defaults to `2`) |
 | `MAX_PAGES_PER_SCRAPE`, `MAX_EXTRACTION_CALLS_PER_SCRAPE`, `DAILY_PAGE_BUDGET`, `DAILY_EXTRACTION_CALL_BUDGET`, `EXTRACTION_CHUNK_CHARS`, `APIFY_RUN_TIMEOUT_SECS` | Crawl and spending limits — see [What gets collected](#what-gets-collected). | No |
 
 The app talks directly to `api.anthropic.com` — there is no LLM gateway, no proxy.
@@ -136,6 +137,58 @@ Once a 24-hour budget is used up, **Scan** answers `429` with the numbers,
 scheduled scans wait (they stay due and start when the window frees budget),
 and the **Monitor** tab shows the usage. A scan that is already running is
 allowed to finish.
+
+---
+
+## How jobs are tracked over time
+
+A posting is **one record for as long as it is followed** — scans refresh it
+rather than adding copies.
+
+**What makes two readings the same posting** (within one target), in order:
+
+1. **The source's own posting ID**, when the posting's link belongs to a
+   system whose links carry one: Greenhouse, Lever, Ashby, Workable,
+   SmartRecruiters, Workday, Teamtailor, BambooHR, Personio, LinkedIn, Indeed.
+   The ID survives a renamed title or a restructured URL.
+2. **The posting's link**, in canonical form: tracking parameters (`utm_*`,
+   `gclid`, `fbclid`, …), session IDs, fragments and trailing slashes do not
+   make a different posting.
+3. **Fallback — title, company and location**, for postings that have no link
+   of their own. Its limits: two link-less postings with the same title,
+   company and location are tracked as one, and editing the title or location
+   of such a posting looks like a new posting (the old record goes inactive).
+   A record that starts on the fallback is upgraded in place the first time
+   its posting is seen with a link.
+
+So two openings with the same title at the same company stay two records as
+long as each has its own link. Uniqueness is enforced by a unique index and
+atomic upserts, not by timing.
+
+**What each record keeps:**
+
+| Field | Meaning |
+|---|---|
+| `first_seen_at`, `last_seen_at`, `seen_count` | When the posting was first and most recently on its board, and in how many scans. |
+| `changes`, `last_changed_at` | Every change to title, company, location, salary or link: `{at, field, old, new}` (latest 50). The job card shows them under **History**. |
+| `active`, `inactive_since` | Whether the posting is still listed. |
+| `url`, `source_url` | The posting's own address, and the page the record was read from. |
+
+Description, category, tags and posting date are kept current without being
+logged — they are the model's wording and differ slightly from run to run. A
+reading that lacks a field never blanks a stored one.
+
+**When a posting is marked inactive.** After it was missing from
+`INACTIVE_AFTER_MISSED_RUNS` (default 2) **complete** scans of its target in a
+row. Only a scan that ended **Done** counts as evidence. A **Partial** or
+failed scan never counts, however often it happens, and neither does a
+single-page target whose page visibly continues on a next page (the scan says
+so). Inactive postings are kept — the feed shows them under **No longer
+listed** — and a posting that reappears becomes active again as the same
+record.
+
+Records from before this tracking existed are given identities when the
+backend starts and are continued, not duplicated, by the next scan.
 
 ---
 
