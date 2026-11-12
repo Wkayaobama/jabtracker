@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime
 from typing import Optional
 
 from bson import ObjectId
@@ -28,6 +27,7 @@ from app.scraping.apify_gateway import (
     PageRecord,
     build_actor_input,
 )
+from app.timeutil import utcnow
 
 log = logging.getLogger(__name__)
 
@@ -204,7 +204,7 @@ async def _store_new_jobs(db, target: dict, target_id: str, jobs) -> int:
                 "target_id": target_id,
                 "target_name": target.get("name", ""),
                 "target_url": target["url"],
-                "scraped_at": datetime.utcnow(),
+                "scraped_at": utcnow(),
                 "fetcher": "apify",
             }
         )
@@ -236,7 +236,7 @@ async def run_scrape(
                 "target_id": target_id,
                 "target_name": target.get("name", ""),
                 "target_url": url,
-                "started_at": datetime.utcnow(),
+                "started_at": utcnow(),
                 "completed_at": None,
                 "status": "running",
                 "prompt_used": system_prompt,
@@ -301,7 +301,7 @@ async def run_scrape(
         # 5. Persist and close.
         new_count = await _store_new_jobs(db, target, target_id, accepted)
 
-        now = datetime.utcnow()
+        now = utcnow()
         job_count = await db.job_postings.count_documents({"target_id": target_id})
         await db.scrape_targets.update_one(
             {"_id": ObjectId(target_id)},
@@ -342,7 +342,7 @@ async def run_scrape(
             message, stage = f"Unexpected error: {type(exc).__name__}: {exc}", "internal"
             log.exception("Scrape of target %s crashed", target_id)
 
-        now = datetime.utcnow()
+        now = utcnow()
         await db.scrape_targets.update_one(
             {"_id": ObjectId(target_id)},
             {

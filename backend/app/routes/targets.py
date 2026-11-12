@@ -1,10 +1,12 @@
 """CRUD routes for scrape targets (job board URLs to monitor)."""
-from datetime import datetime, timedelta
-from typing import List, Optional
+from datetime import timedelta
+from typing import Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
+
+from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/targets", tags=["targets"])
 
@@ -80,7 +82,7 @@ async def create_target(body: ScrapeTargetCreate, request: Request):
     if existing:
         raise HTTPException(409, detail="A target with this URL already exists.")
 
-    now = datetime.utcnow()
+    now = utcnow()
     cron_next_run = (
         now + timedelta(minutes=body.cron_interval_minutes)
         if body.cron_enabled
@@ -129,7 +131,7 @@ async def update_target(target_id: str, body: ScrapeTargetUpdate, request: Reque
     )
     if "cron_enabled" in update_data or "cron_interval_minutes" in update_data:
         update_data["cron_next_run"] = (
-            datetime.utcnow() + timedelta(minutes=interval) if cron_enabled else None
+            utcnow() + timedelta(minutes=interval) if cron_enabled else None
         )
 
     result = await db.scrape_targets.find_one_and_update(

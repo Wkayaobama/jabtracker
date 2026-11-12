@@ -8,9 +8,9 @@ POST /api/admin/revoke-keys
 The Apify token is resolved server-side (env / encrypted vault) and is
 intentionally NOT touched here so scraping stays functional.
 """
-from datetime import datetime
-
 from fastapi import APIRouter, Request
+
+from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -58,5 +58,5 @@ async def revoke_keys(request: Request):
             "Git remote credentials are managed at the host level. "
             "The Apify token was intentionally preserved."
         ),
-        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "timestamp": utcnow().isoformat(),
     }

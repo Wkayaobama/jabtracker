@@ -3,9 +3,8 @@ import uuid
 
 import httpx
 import pytest
-from motor.motor_asyncio import AsyncIOMotorClient
-
 from app import database
+from app.database import create_client
 from tests.conftest import TEST_MONGO_URL
 
 UNREACHABLE = "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=200"
@@ -40,7 +39,7 @@ def fresh_database(app_settings):
 
 
 async def _drop(name: str) -> None:
-    client = AsyncIOMotorClient(TEST_MONGO_URL)
+    client = create_client(TEST_MONGO_URL)
     await client.drop_database(name)
     client.close()
 
@@ -125,7 +124,7 @@ async def test_startup_waits_for_a_database_that_is_still_starting(monkeypatch):
 
 
 async def test_readiness_turns_red_when_mongo_goes_away(app, client):
-    unreachable = AsyncIOMotorClient(UNREACHABLE)
+    unreachable = create_client(UNREACHABLE)
     app.state.db = unreachable["jabtracker"]
     try:
         response = await client.get("/api/ready")

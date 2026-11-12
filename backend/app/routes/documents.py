@@ -2,7 +2,6 @@
 import io
 import json
 import re
-from datetime import datetime
 from typing import List, Optional
 from urllib.parse import quote
 
@@ -12,6 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.claude_examples import stream_chat
+from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 
@@ -108,7 +108,7 @@ async def upload_document(
         "file_data": data,
         "size": len(data),
         "notes": notes.strip(),
-        "uploaded_at": datetime.utcnow(),
+        "uploaded_at": utcnow(),
     }
     result = await db.documents.insert_one(doc)
     doc["id"] = str(result.inserted_id)

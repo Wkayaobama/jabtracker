@@ -11,12 +11,12 @@ GET    /api/secrets            List stored secrets (names and timestamps)
 DELETE /api/secrets/{name}     Remove a secret
 """
 import re
-from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app import vault
+from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/secrets", tags=["secrets"])
 
@@ -63,7 +63,7 @@ async def upsert_secret(body: SecretUpsert, request: Request):
         raise HTTPException(503, detail=str(exc)) from exc
 
     db = request.app.state.db
-    now = datetime.utcnow().isoformat() + "Z"
+    now = utcnow().isoformat()
     await db.secrets.update_one(
         {"variable_name": name},
         {

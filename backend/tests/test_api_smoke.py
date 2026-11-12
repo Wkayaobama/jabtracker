@@ -3,8 +3,9 @@
 These pin what the UI relies on, so dependency upgrades and refactors of the
 scraping pipeline cannot silently change it.
 """
-from datetime import datetime, timedelta
+from datetime import timedelta
 
+from app.timeutil import utcnow
 from tests.conftest import AUTH
 
 OID = "0123456789abcdef01234567"
@@ -89,7 +90,7 @@ async def test_targets_crud(client, db):
 # ---------------------------------------------------------------------------
 
 async def test_jobs_listing_filters_stats_and_delete(client, db):
-    now = datetime.utcnow()
+    now = utcnow()
     await db.scrape_targets.insert_one({"url": "https://a.example", "active": True})
     await db.job_postings.insert_many(
         [
@@ -136,7 +137,7 @@ async def test_jobs_listing_filters_stats_and_delete(client, db):
 # ---------------------------------------------------------------------------
 
 async def test_sessions_listing_stats_and_delete(client, db):
-    now = datetime.utcnow()
+    now = utcnow()
     ids = (
         await db.agent_sessions.insert_many(
             [
@@ -322,7 +323,7 @@ async def test_interview_chat_reports_upstream_errors_in_the_stream(client, db, 
 # ---------------------------------------------------------------------------
 
 async def test_monitor_endpoints(client, db):
-    now = datetime.utcnow()
+    now = utcnow()
     await db.scrape_targets.insert_one({"url": "https://a.example", "active": True})
     await db.job_postings.insert_many(
         [

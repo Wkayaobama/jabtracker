@@ -15,6 +15,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Query, Request
 
+from app.timeutil import utcnow
+
 router = APIRouter(prefix="/api/monitor", tags=["monitor"])
 
 
@@ -148,7 +150,7 @@ async def get_overview(request: Request):
 @router.get("/timeline")
 async def get_timeline(request: Request, days: int = Query(7, ge=1, le=30)):
     db = request.app.state.db
-    since = datetime.utcnow() - timedelta(days=days)
+    since = utcnow() - timedelta(days=days)
 
     pipeline = [
         {"$match": {"scraped_at": {"$gte": since}}},
@@ -308,7 +310,7 @@ async def run_analysis(request: Request):
                     "confidence_score": score,
                     "quality_flags": issues,
                     "flagged": is_flagged,
-                    "analyzed_at": datetime.utcnow(),
+                    "analyzed_at": utcnow(),
                 }
             },
         )

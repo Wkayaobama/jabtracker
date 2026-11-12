@@ -14,7 +14,7 @@ import uuid
 import httpx
 import pytest
 import pytest_asyncio
-from motor.motor_asyncio import AsyncIOMotorClient
+from app.database import create_client
 
 TEST_MONGO_URL = os.environ.get("TEST_MONGO_URL", "mongodb://127.0.0.1:27017")
 
@@ -38,7 +38,7 @@ def app_settings(monkeypatch):
 
 @pytest_asyncio.fixture
 async def db():
-    client = AsyncIOMotorClient(TEST_MONGO_URL, serverSelectionTimeoutMS=3000)
+    client = create_client(TEST_MONGO_URL, serverSelectionTimeoutMS=3000)
     try:
         await client.admin.command("ping")
     except Exception as exc:  # pragma: no cover - environment problem

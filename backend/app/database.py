@@ -26,6 +26,17 @@ def describe_hosts(mongo_url: str) -> str:
         return "<unparseable MONGO_URL>"
 
 
+def create_client(mongo_url: str, **options) -> AsyncIOMotorClient:
+    """The one way this app builds a MongoDB client.
+
+    ``tz_aware`` makes stored instants come back as aware UTC datetimes, so
+    arithmetic with ``timeutil.utcnow()`` works and serialised timestamps
+    carry an offset.
+    """
+    options.setdefault("serverSelectionTimeoutMS", 2000)
+    return AsyncIOMotorClient(mongo_url, tz_aware=True, **options)
+
+
 async def connect(mongo_url: str, *, startup_timeout: float) -> AsyncIOMotorClient:
     """Return a client once MongoDB answers a ping.
 
@@ -34,7 +45,7 @@ async def connect(mongo_url: str, *, startup_timeout: float) -> AsyncIOMotorClie
     with an error that says what to check.
     """
     hosts = describe_hosts(mongo_url)
-    client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=2000)
+    client = create_client(mongo_url)
     deadline = time.monotonic() + startup_timeout
     delay = 0.5
     attempt = 0
