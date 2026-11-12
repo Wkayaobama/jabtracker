@@ -1,0 +1,30 @@
+.env
+.appbuilder/
+node_modules
+dist
+__pycache__
+*.pyc
+.venv
+.vite
+
+# Local environment files (keep the blank configuration template)
+.env.*
+!.env.example
+
+# Credentials and private key material
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+service-account*.json
+
+# Local assistant settings and conversation history
+.claude/settings.local.json
+.specstory/
+
+# Local caches and logs
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log

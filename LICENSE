@@ -1,0 +1,19 @@
+CHOOSE A LICENSE FOR YOUR PROJECT
+=================================
+
+This file is a PLACEHOLDER. Replace its entire contents with the full text
+of whichever license you pick. The README explains the trade-offs of the
+common options.
+
+Quick links to common license texts:
+- MIT          https://opensource.org/licenses/MIT
+- Apache 2.0   https://www.apache.org/licenses/LICENSE-2.0.txt
+- GPL-3.0      https://www.gnu.org/licenses/gpl-3.0.txt
+- BSD-3-Clause https://opensource.org/licenses/BSD-3-Clause
+
+choosealicense.com helps you decide:
+  https://choosealicense.com
+
+After picking, copy the full license text into THIS file (replacing
+everything above) and optionally update the "License" section in
+README.md to name the choice.
