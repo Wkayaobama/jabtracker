@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 interface Job {
   id: string;
@@ -96,14 +97,14 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
 
   const fetchStats = async () => {
     try {
-      const res = await fetch('/api/jobs/stats');
+      const res = await apiFetch('/api/jobs/stats');
       if (res.ok) setStats(await res.json());
     } catch {/* noop */}
   };
 
   const fetchDocCounts = async () => {
     try {
-      const res = await fetch('/api/documents/counts');
+      const res = await apiFetch('/api/documents/counts');
       if (res.ok) setDocCounts(await res.json());
     } catch {/* noop */}
   };
@@ -115,7 +116,7 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
     if (search) params.set('search', search);
     params.set('limit', '60');
     try {
-      const res = await fetch(`/api/jobs?${params}`);
+      const res = await apiFetch(`/api/jobs?${params}`);
       if (!res.ok) throw new Error('Failed');
       const data = await res.json();
       setJobs(data.jobs);
@@ -148,7 +149,7 @@ export default function JobFeedPage({ onOpenDocs }: Props) {
     const form = new FormData();
     form.append('file', file);
     try {
-      const res = await fetch(`/api/documents/upload/${jobId}`, { method: 'POST', body: form });
+      const res = await apiFetch(`/api/documents/upload/${jobId}`, { method: 'POST', body: form });
       if (!res.ok) { const err = await res.json(); alert(err.detail || 'Upload failed.'); }
       else fetchDocCounts();
     } finally {

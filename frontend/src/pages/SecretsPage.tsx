@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Eye, EyeOff, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
+import { AlertCircle, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { apiFetch } from '@/lib/api';
 
 interface SecretRow {
   variable_name: string;
@@ -19,12 +20,10 @@ export default function SecretsPage() {
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [revealed, setRevealed] = useState<Record<string, string>>({});
-  const [revealing, setRevealing] = useState<string | null>(null);
 
   const fetchSecrets = async () => {
     try {
-      const res = await fetch('/api/secrets');
+      const res = await apiFetch('/api/secrets');
       if (res.ok) setSecrets(await res.json());
     } finally {
       setLoading(false);
@@ -44,7 +43,7 @@ export default function SecretsPage() {
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch('/api/secrets', {
+      const res = await apiFetch('/api/secrets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ variable_name: name, value }),
@@ -65,39 +64,10 @@ export default function SecretsPage() {
 
   const handleDelete = async (varName: string) => {
     if (!confirm(`Delete secret '${varName}'? This cannot be undone.`)) return;
-    const res = await fetch(`/api/secrets/${encodeURIComponent(varName)}`, {
+    const res = await apiFetch(`/api/secrets/${encodeURIComponent(varName)}`, {
       method: 'DELETE',
     });
-    if (res.ok || res.status === 204) {
-      setRevealed((r) => {
-        const next = { ...r };
-        delete next[varName];
-        return next;
-      });
-      fetchSecrets();
-    }
-  };
-
-  const handleToggleReveal = async (varName: string) => {
-    if (revealed[varName]) {
-      setRevealed((r) => {
-        const next = { ...r };
-        delete next[varName];
-        return next;
-      });
-      return;
-    }
-    setRevealing(varName);
-    try {
-      const res = await fetch(`/api/secrets/${encodeURIComponent(varName)}/value`);
-      if (!res.ok) throw new Error('Could not decrypt secret.');
-      const body = await res.json();
-      setRevealed((r) => ({ ...r, [varName]: body.value }));
-    } catch {
-      setError('Could not reveal that secret — is VAULT_SEED set?');
-    } finally {
-      setRevealing(null);
-    }
+    if (res.ok || res.status === 204) fetchSecrets();
   };
 
   return (
@@ -105,7 +75,9 @@ export default function SecretsPage() {
       <div>
         <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>
         <p className="text-sm text-muted-foreground mt-0.5">
-          Encrypted key-value store. Values are Fernet-encrypted at rest using VAULT_SEED.
+          Encrypted, write-only store. Values are Fernet-encrypted at rest using VAULT_SEED
+          and used only by the backend — once saved they cannot be displayed again, only
+          replaced or deleted.
         </p>
       </div>
 
@@ -174,29 +146,13 @@ export default function SecretsPage() {
                   <div className="flex-1 min-w-0">
                     <div className="font-medium text-sm">{s.variable_name}</div>
                     <div className="text-xs text-muted-foreground font-mono mt-0.5 truncate">
-                      {revealed[s.variable_name] ?? s.masked_value}
+                      {s.masked_value}
                     </div>
                     <div className="text-xs text-muted-foreground/70 mt-0.5">
                       Updated {new Date(s.updated_at).toLocaleString()}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      className="h-7 w-7"
-                      title={revealed[s.variable_name] ? 'Hide value' : 'Reveal value'}
-                      onClick={() => handleToggleReveal(s.variable_name)}
-                      disabled={revealing === s.variable_name}
-                    >
-                      {revealing === s.variable_name ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : revealed[s.variable_name] ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
                     <Button
                       variant="outline"
                       size="icon"

@@ -23,6 +23,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 interface ScrapeTarget {
   id: string;
@@ -144,7 +145,7 @@ export default function TargetsPage() {
 
   const fetchTargets = async () => {
     try {
-      const res = await fetch('/api/targets');
+      const res = await apiFetch('/api/targets');
       if (res.ok) setTargets(await res.json());
     } finally {
       setLoading(false);
@@ -153,7 +154,7 @@ export default function TargetsPage() {
 
   const fetchApifyStatus = async () => {
     try {
-      const res = await fetch('/api/scraper/apify-status');
+      const res = await apiFetch('/api/scraper/apify-status');
       if (res.ok) setApifyStatus(await res.json());
     } catch { /* non-fatal */ }
   };
@@ -161,7 +162,7 @@ export default function TargetsPage() {
   useEffect(() => {
     fetchTargets();
     fetchApifyStatus();
-    fetch('/api/targets/cron-intervals')
+    apiFetch('/api/targets/cron-intervals')
       .then((r) => r.ok ? r.json() : [])
       .then(setIntervals);
     const id = setInterval(fetchTargets, 3000);
@@ -185,7 +186,7 @@ export default function TargetsPage() {
     try {
       const method = editId ? 'PUT' : 'POST';
       const url = editId ? `/api/targets/${editId}` : '/api/targets';
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+      const res = await apiFetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
       if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Request failed'); }
       closeForm(); fetchTargets();
     } catch (e: unknown) {
@@ -195,7 +196,7 @@ export default function TargetsPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this target and all its job postings?')) return;
-    await fetch(`/api/targets/${id}`, { method: 'DELETE' }); fetchTargets();
+    await apiFetch(`/api/targets/${id}`, { method: 'DELETE' }); fetchTargets();
   };
 
   const scrapePayload = () => ({ max_items: Math.max(1, parseInt(maxItems || '50', 10) || 50) });
@@ -203,7 +204,7 @@ export default function TargetsPage() {
   const handleScrape = async (id: string) => {
     setScrapingIds((s) => new Set(s).add(id));
     try {
-      const res = await fetch(`/api/scraper/run/${id}`, {
+      const res = await apiFetch(`/api/scraper/run/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(scrapePayload()),
@@ -216,7 +217,7 @@ export default function TargetsPage() {
   };
 
   const handleScrapeAll = async () => {
-    const res = await fetch('/api/scraper/run-all', {
+    const res = await apiFetch('/api/scraper/run-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(scrapePayload()),
@@ -229,7 +230,7 @@ export default function TargetsPage() {
     setRevoking(true);
     setRevokeResult(null);
     try {
-      const res = await fetch('/api/admin/revoke-keys', { method: 'POST' });
+      const res = await apiFetch('/api/admin/revoke-keys', { method: 'POST' });
       const body = await res.json();
       if (!res.ok) throw new Error(body.detail || 'Revoke failed');
       setRevokeResult(body as RevokeResult);

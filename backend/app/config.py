@@ -1,5 +1,38 @@
-from pydantic import AliasChoices, Field
+from urllib.parse import urlsplit
+
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Shorter tokens are treated as "not configured": the API then refuses every
+# protected request instead of running with a guessable secret.
+MIN_API_TOKEN_LENGTH = 16
+
+
+def _parse_origins(raw: str) -> list[str]:
+    """Parse a comma-separated origin list, rejecting anything that is not an
+    explicit ``scheme://host[:port]`` origin."""
+    origins: list[str] = []
+    for item in (raw or "").split(","):
+        origin = item.strip().rstrip("/")
+        if not origin:
+            continue
+        parts = urlsplit(origin)
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.netloc
+            or "*" in origin
+            or parts.path
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                f"CORS_ALLOWED_ORIGINS entry {item.strip()!r} is not an explicit "
+                "origin. Use the form https://host[:port]; wildcards are not "
+                "allowed."
+            )
+        if origin not in origins:
+            origins.append(origin)
+    return origins
 
 
 class Settings(BaseSettings):
@@ -7,6 +40,17 @@ class Settings(BaseSettings):
 
     mongo_url: str = "mongodb://mongo:27017"
     mongo_db: str = "jabtracker"
+
+    # Shared secret every API request must present as
+    # ``Authorization: Bearer <token>``. Generate once with:
+    #   python -c "import secrets; print(secrets.token_urlsafe(32))"
+    # If unset (or shorter than MIN_API_TOKEN_LENGTH) the API fails closed.
+    api_token: str = ""
+
+    # Browser origins allowed to call the API cross-origin, comma-separated.
+    # Empty (the default) allows none: the bundled UI reaches the API
+    # same-origin through the Vite proxy and needs no CORS grant.
+    cors_allowed_origins: str = ""
 
     anthropic_api_key: str = ""
     ai_model: str = "claude-sonnet-4-6"
@@ -21,13 +65,23 @@ class Settings(BaseSettings):
     # Fernet-vault seed. Never derived from Anthropic / Apify keys so those
     # can rotate without destroying stored secrets. Generate once with:
     #   python -c "import secrets; print(secrets.token_urlsafe(32))"
-    # If unset, secrets.py will refuse to encrypt / decrypt — intentional.
+    # If unset, the vault refuses to encrypt / decrypt — intentional.
     vault_seed: str = Field(
         default="",
         validation_alias=AliasChoices("VAULT_SEED"),
     )
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @field_validator("cors_allowed_origins")
+    @classmethod
+    def _validate_origins(cls, value: str) -> str:
+        _parse_origins(value)
+        return value
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return _parse_origins(self.cors_allowed_origins)
 
 
 settings = Settings()

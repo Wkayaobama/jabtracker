@@ -2,7 +2,10 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "${FRONTEND_PORT:-5173}:5173"
+      # Published on loopback only. Set BIND_ADDRESS in .env to expose the
+      # app to other machines — do that only behind TLS and with a strong
+      # API_TOKEN.
+      - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-5173}:5173"
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules
@@ -21,13 +24,15 @@ services:
   backend:
     build: ./backend
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./backend/app:/app/app
     environment:
       - PROJECT_NAME=${PROJECT_ID:-jabtracker}
       - MONGO_URL=mongodb://mongo:27017
       - MONGO_DB=${MONGO_DB:-jabtracker}
+      - API_TOKEN=${API_TOKEN:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - AI_MODEL=${AI_MODEL:-claude-sonnet-4-6}
       - APIFY_TOKEN=${APIFY_TOKEN:-}
@@ -44,6 +49,8 @@ services:
 
   mongo:
     image: mongo:7
+    # No published ports: MongoDB runs without authentication and must only
+    # be reachable from the backend over the compose network.
     volumes:
       - mongo-data:/data/db
     deploy:

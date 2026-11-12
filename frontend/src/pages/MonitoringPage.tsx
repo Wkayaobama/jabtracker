@@ -27,6 +27,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -184,12 +185,12 @@ export default function MonitoringPage() {
     if (!silent) setLoading(true);
     try {
       const [ov, tl, cats, tp, fl, au] = await Promise.all([
-        fetch('/api/monitor/overview').then((r) => r.ok ? r.json() : null),
-        fetch('/api/monitor/timeline').then((r) => r.ok ? r.json() : []),
-        fetch('/api/monitor/categories').then((r) => r.ok ? r.json() : []),
-        fetch('/api/monitor/target-perf').then((r) => r.ok ? r.json() : []),
-        fetch('/api/monitor/hallucinations').then((r) => r.ok ? r.json() : { jobs: [], total: 0 }),
-        fetch('/api/monitor/audit?limit=80').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/overview').then((r) => r.ok ? r.json() : null),
+        apiFetch('/api/monitor/timeline').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/categories').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/target-perf').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/hallucinations').then((r) => r.ok ? r.json() : { jobs: [], total: 0 }),
+        apiFetch('/api/monitor/audit?limit=80').then((r) => r.ok ? r.json() : []),
       ]);
       if (ov) setOverview(ov);
       setTimeline(tl);
@@ -214,7 +215,7 @@ export default function MonitoringPage() {
     setAnalyzing(true);
     setAnalysisResult(null);
     try {
-      const res = await fetch('/api/monitor/analyze', { method: 'POST' });
+      const res = await apiFetch('/api/monitor/analyze', { method: 'POST' });
       if (res.ok) {
         const result = await res.json();
         setAnalysisResult(result);

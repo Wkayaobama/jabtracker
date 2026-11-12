@@ -23,6 +23,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 interface Session {
   id: string;
@@ -209,8 +210,8 @@ export default function SessionsPage() {
     if (showLoader) setLoading(true);
     try {
       const [sessRes, statsRes] = await Promise.all([
-        fetch('/api/sessions?limit=50'),
-        fetch('/api/sessions/stats'),
+        apiFetch('/api/sessions?limit=50'),
+        apiFetch('/api/sessions/stats'),
       ]);
       if (sessRes.ok) {
         const d = await sessRes.json();
@@ -232,14 +233,14 @@ export default function SessionsPage() {
   }, []);
 
   const handleDelete = async (id: string) => {
-    await fetch(`/api/sessions/${id}`, { method: 'DELETE' });
+    await apiFetch(`/api/sessions/${id}`, { method: 'DELETE' });
     setSessions((prev) => prev.filter((s) => s.id !== id));
     setTotal((t) => t - 1);
   };
 
   const handleClearAll = async () => {
     if (!confirm('Delete all session logs? This cannot be undone.')) return;
-    await fetch('/api/sessions', { method: 'DELETE' });
+    await apiFetch('/api/sessions', { method: 'DELETE' });
     setSessions([]);
     setTotal(0);
     fetchAll();

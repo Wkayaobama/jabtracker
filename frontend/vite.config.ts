@@ -21,7 +21,9 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: 'http://backend:8000',
+        // `backend` is the compose service name. Override when running the
+        // dev server outside Docker, e.g. API_PROXY_TARGET=http://127.0.0.1:8000
+        target: process.env.API_PROXY_TARGET || 'http://backend:8000',
         changeOrigin: true,
       },
     },

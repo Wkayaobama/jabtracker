@@ -25,6 +25,7 @@ from typing import Any, Optional
 from apify_client import ApifyClientAsync
 from bson import ObjectId
 
+from app import vault
 from app.claude_examples import extract_structured
 from app.config import settings
 
@@ -87,17 +88,13 @@ async def resolve_apify_token(db) -> tuple[Optional[str], Optional[str]]:
     if env_token:
         return env_token, "env"
 
-    doc = await db.secrets.find_one({"variable_name": "APIFY_TOKEN"})
-    if doc and doc.get("encrypted_value"):
-        # Local import so a missing / misconfigured vault seed doesn't
-        # crash the status endpoint — only crashes when we actually
-        # try to resolve from the vault.
-        from app.routes.secrets import _decrypt
-        try:
-            return _decrypt(doc["encrypted_value"]), "vault"
-        except Exception as exc:
-            log.warning("Failed to decrypt APIFY_TOKEN from vault: %s", exc)
-            return None, None
+    try:
+        stored = await vault.get_secret(db, "APIFY_TOKEN")
+    except vault.VaultError as exc:
+        log.warning("Cannot read APIFY_TOKEN from the vault: %s", exc)
+        return None, None
+    if stored:
+        return stored, "vault"
 
     return None, None
 

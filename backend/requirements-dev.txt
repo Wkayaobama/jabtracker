@@ -1,0 +1,10 @@
+# Test tooling. Install with:  pip install -r requirements-dev.txt
+-r requirements.txt
+
+# apify-client 1.8.1 does not bound apify-shared, and apify-shared 2.x breaks
+# its import. This keeps the *test* environment importable; the runtime fix
+# and a full lock of transitive versions land with the backend-startup change.
+apify-shared<2
+
+pytest==9.2.0
+pytest-asyncio==1.4.1

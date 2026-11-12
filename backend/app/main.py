@@ -1,8 +1,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from app import analytics, error_tracker
@@ -18,6 +19,12 @@ from app.routes import (
     sessions,
     targets,
 )
+from app.security import ApiTokenMiddleware
+
+# Declares the bearer scheme in the OpenAPI document (lock icons and the
+# "Authorize" button in /api/docs). Enforcement is ApiTokenMiddleware's job;
+# this dependency never rejects a request on its own.
+_bearer_docs = HTTPBearer(auto_error=False, description="The API_TOKEN from .env")
 
 
 @asynccontextmanager
@@ -59,36 +66,52 @@ async def lifespan(app: FastAPI):
         client.close()
 
 
-app = FastAPI(
-    title=settings.project_name,
-    lifespan=lifespan,
-    openapi_url="/api/openapi.json",
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-)
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title=settings.project_name,
+        lifespan=lifespan,
+        openapi_url="/api/openapi.json",
+        docs_url="/api/docs",
+        redoc_url="/api/redoc",
+    )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    # Middleware runs outermost-last-added. Resulting order for a request:
+    #   CORS -> API token -> analytics -> error tracker -> routes
+    # so unauthenticated traffic is turned away before it can reach the
+    # database-backed middleware, and rejections still carry CORS headers.
+    error_tracker.install(app)
+    analytics.install(app)
+    app.add_middleware(ApiTokenMiddleware, get_token=lambda: settings.api_token)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 
-error_tracker.install(app)
-analytics.install(app)
+    # Feature routers
+    protected = [Depends(_bearer_docs)]
+    app.include_router(targets.router, dependencies=protected)
+    app.include_router(scraper.router, dependencies=protected)
+    app.include_router(jobs.router, dependencies=protected)
+    app.include_router(agent_config.router, dependencies=protected)
+    app.include_router(sessions.router, dependencies=protected)
+    app.include_router(documents.router, dependencies=protected)
+    app.include_router(monitor.router, dependencies=protected)
+    app.include_router(admin.router, dependencies=protected)
+    app.include_router(secrets.router, dependencies=protected)
 
-# Feature routers
-app.include_router(targets.router)
-app.include_router(scraper.router)
-app.include_router(jobs.router)
-app.include_router(agent_config.router)
-app.include_router(sessions.router)
-app.include_router(documents.router)
-app.include_router(monitor.router)
-app.include_router(admin.router)
-app.include_router(secrets.router)
+    @app.get("/api/health")
+    async def health():
+        return {"status": "ok", "project": settings.project_name}
+
+    @app.get("/api/auth/check", dependencies=protected)
+    async def auth_check():
+        """Lets a client verify its token without touching any data."""
+        return {"authenticated": True}
+
+    return app
 
 
-@app.get("/api/health")
-async def health():
-    return {"status": "ok", "project": settings.project_name}
+app = create_app()

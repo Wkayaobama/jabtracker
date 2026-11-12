@@ -1,8 +1,10 @@
 """File upload, document library, and AI-powered interview-prep chat."""
 import io
 import json
+import re
 from datetime import datetime
 from typing import List, Optional
+from urllib.parse import quote
 
 from bson import ObjectId
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -45,6 +47,19 @@ def _extract_text(data: bytes, content_type: str, filename: str) -> str:
     return "[Binary file — no text extraction available for this format]"
 
 
+def _content_disposition(filename: str) -> str:
+    """Build an attachment header that cannot be broken out of.
+
+    The filename is uploader-controlled, so quotes, backslashes, path
+    separators and control characters are dropped from the plain form and
+    the exact name is carried separately in RFC 5987 encoding.
+    """
+    name = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip() or "download"
+    ascii_name = re.sub(r'[^A-Za-z0-9._ ()\[\]-]', "_", name)
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name, safe='')}"
+
+
 # ---------------------------------------------------------------------------
 # Serialisation helper (never exposes raw file bytes)
 # ---------------------------------------------------------------------------
@@ -78,7 +93,7 @@ async def upload_document(
     if not job:
         raise HTTPException(404, detail="Job posting not found.")
 
-    data = await file.read()
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(413, detail="File exceeds 10 MB limit.")
     if len(data) == 0:
@@ -159,8 +174,12 @@ async def download_document(doc_id: str, request: Request):
         content=bytes(doc["file_data"]),
         media_type=doc.get("content_type", "application/octet-stream"),
         headers={
-            "Content-Disposition": f'attachment; filename="{doc["filename"]}"',
+            "Content-Disposition": _content_disposition(doc.get("filename") or ""),
             "Content-Length": str(doc["size"]),
+            # The stored type and name come from the uploader; never let a
+            # browser render or sniff the payload.
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
         },
     )
 

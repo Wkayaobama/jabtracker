@@ -23,7 +23,13 @@ Verify with `docker --version` and `docker compose version`.
 ### Run the app
 
 1. Copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY=sk-ant-...`.
-2. From the repo root:
+2. Generate an API access token and put it in `.env` as `API_TOKEN=...`:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+3. From the repo root:
 
 ```bash
 docker compose up --build
@@ -33,6 +39,8 @@ The app starts on:
 
 - **Frontend:** [http://localhost:5173](http://localhost:5173) (configurable via `FRONTEND_PORT`)
 - **Backend:** [http://localhost:8000](http://localhost:8000) (configurable via `BACKEND_PORT`)
+
+Open the frontend and paste the `API_TOKEN` when asked.
 
 The frontend hot-reloads on file changes. The backend reloads on Python file changes.
 
@@ -58,12 +66,40 @@ Configuration lives in `.env` at the repo root.
 |---|---|---|
 | `PROJECT_ID` | Display name (used in API title and Mongo DB name) | No (defaults to `jabtracker`) |
 | `MONGO_DB` | Mongo database name | No (defaults to `jabtracker`) |
+| `API_TOKEN` | Shared secret required on every API request (`Authorization: Bearer ...`). 16+ characters. | **Yes** |
 | `ANTHROPIC_API_KEY` | Direct Anthropic API key. Get one at [console.anthropic.com](https://console.anthropic.com/). | **Yes** |
 | `AI_MODEL` | Default model for chat / extraction calls. | No (defaults to `claude-sonnet-4-6`) |
 | `FRONTEND_PORT` | Host port the frontend binds to. | No (defaults to `5173`) |
 | `BACKEND_PORT` | Host port the backend binds to. | No (defaults to `8000`) |
+| `BIND_ADDRESS` | Host address the two ports are published on. | No (defaults to `127.0.0.1`) |
+| `CORS_ALLOWED_ORIGINS` | Extra browser origins allowed to call the API, comma-separated. Wildcards are rejected. | No (defaults to none) |
 
 The app talks directly to `api.anthropic.com` — there is no LLM gateway, no proxy.
+
+---
+
+## Security
+
+- **Every API route requires the token.** Requests without a valid
+  `Authorization: Bearer <API_TOKEN>` header get `401`; only `/api/health`
+  and the API reference under `/api/docs` are public. If
+  `API_TOKEN` is unset or shorter than 16 characters the backend answers `503`
+  to everything else rather than running open.
+- **Stored secrets are write-only.** The Secrets page encrypts values with
+  `VAULT_SEED`; the backend decrypts them for its own use and no route returns
+  them. To change one, save it again under the same name.
+- **Local by default.** Docker publishes the frontend and backend on
+  `127.0.0.1` only, and MongoDB is not published at all. Setting
+  `BIND_ADDRESS=0.0.0.0` exposes the app to your network — only do that behind
+  a TLS-terminating reverse proxy, because the token travels in a header.
+- **No cross-origin access by default.** Add origins to `CORS_ALLOWED_ORIGINS`
+  only if you serve the UI from somewhere other than the bundled frontend.
+
+Calling the API directly:
+
+```bash
+curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
+```
 
 ---
 
