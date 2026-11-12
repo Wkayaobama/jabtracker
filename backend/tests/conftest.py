@@ -138,10 +138,21 @@ def anthropic_api(monkeypatch, app_settings):
     """A real Anthropic SDK client wired to a local fake Messages API."""
     from tests.fakes.anthropic_api import FakeAnthropicAPI
 
+    import asyncio
+
     api = FakeAnthropicAPI()
-    client = api.client()
+    clients = {}
+
+    def get_client():
+        # One SDK client per event loop: the UI tests run the app on a
+        # server thread with its own loop.
+        loop = asyncio.get_running_loop()
+        if loop not in clients:
+            clients[loop] = api.client()
+        return clients[loop]
+
     app_settings.anthropic_api_key = "sk-ant-test"
-    monkeypatch.setattr("app.scraping.extraction.get_client", lambda: client)
+    monkeypatch.setattr("app.scraping.extraction.get_client", get_client)
     return api
 
 

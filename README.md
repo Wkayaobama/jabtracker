@@ -155,6 +155,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 │   │   ├── scraping/           # Apify gateway, page function, extraction + validation, pipeline
 │   │   └── routes/             # jobs, targets, sessions, scraper, documents, monitor, agent_config
 │   ├── tests/                  # pytest suite (needs a MongoDB, see below)
+│   ├── scripts/                # check_regression_guards.py
 │   ├── Dockerfile
 │   ├── requirements.in         # direct dependencies — edit this one
 │   ├── requirements.txt        # generated lock: every package pinned with hashes
@@ -171,6 +172,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 │   ├── tailwind.config.ts
 │   ├── vite.config.ts          # Proxies /api/* → http://backend:8000
 │   └── Dockerfile
+├── .github/workflows/ci.yml    # CI: build, tests, regression guards, container startup
 ├── docker-compose.yml          # backend + frontend + mongo
 ├── .env                        # Configuration (see Environment)
 ├── LICENSE
@@ -213,15 +215,33 @@ python3.12 -m venv .venv
 
 Set `TEST_MONGO_URL` to use a different MongoDB. Each test creates and drops its own database.
 
+The tests marked `ui` drive the production build of the frontend in a browser against the real backend (unlock, add a board, press Scan, see the postings). They need `npm ci && npm run build` in `frontend/` first and are skipped, visibly, when there is no build.
+
 No test calls Apify or Anthropic. The scraping tests run the real Apify and Anthropic SDKs against local stand-ins (`backend/tests/fakes/`), and the tests marked `browser` execute the Web Scraper page function (`backend/app/scraping/page_function.js`) in a real Chromium against a fixture job board. `pytest -m "not browser"` skips those if you have no browser installed.
 
-Frontend dependency changes (new entries in `package.json`):
+Frontend dependencies are locked too: the image installs with `npm ci` from `package-lock.json`. After changing `package.json`, run `npm install` in `frontend/` to update the lockfile, commit both, then:
 
 ```bash
 docker compose up --build frontend
 ```
 
+(`node_modules` lives in a Docker volume; the container reinstalls it on start whenever the lockfile has changed, so a rebuild is all it takes.)
+
 For AI features, read `backend/app/claude_examples.py` — working snippets for chat, streaming, vision, tool use, and structured JSON extraction through the Anthropic SDK.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+| Job | What it proves |
+|---|---|
+| **Frontend build** | `npm ci` + `npm run build` (type-check and production bundle). |
+| **Backend tests** | Locked install on Python 3.12, `import app.main`, then the whole pytest suite against MongoDB 7 — including the browser tests and the UI end-to-end tests on a fresh frontend build. |
+| **Known bugs stay caught** | `backend/scripts/check_regression_guards.py` reintroduces each bug this project has had — the scheduler importing a missing function, the Apify page function using a context property that does not exist, the API open without a token, secrets readable in plaintext — and requires the tests to fail each time. |
+| **Container build and startup** | Follows the Quick start literally: `.env` from the template, `docker compose build --no-cache`, start, wait for healthy, then checks `/api/ready`, that the API demands the token, and that ports are published on loopback only. |
+| **CI passed** | Succeeds only if all of the above did. |
+
+To make it mandatory, add **CI passed** as a required status check in the repository's branch protection rules for `main` (Settings → Branches). That is a repository setting and cannot be turned on from a file in the repo.
 
 ---
 

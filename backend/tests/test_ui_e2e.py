@@ -1,0 +1,196 @@
+"""The operator's path through the real UI, end to end.
+
+A browser drives the production build of the frontend against the real
+backend: unlock with the API token, add a job board, press Scan, and watch
+the postings arrive. Behind the backend, Apify and Anthropic are the local
+stand-ins used elsewhere in the suite (the Actor run still loads the fixture
+board in a real Chromium and runs the app's page function).
+
+Needs the frontend build:  (cd frontend && npm ci && npm run build)
+Without it these tests are skipped — unless REQUIRE_UI_TESTS=1, as in CI,
+where a missing build is an error.
+"""
+import os
+
+import pytest
+from playwright.async_api import async_playwright, expect
+
+from tests.conftest import API_TOKEN, TEST_MONGO_URL
+from tests.fakes.job_site import JOBS
+from tests.fakes.live_site import FRONTEND_DIST, LiveSite
+
+pytestmark = [pytest.mark.browser, pytest.mark.ui]
+
+
+@pytest.fixture
+def live_site(db, app_settings):
+    if not (FRONTEND_DIST / "index.html").exists():
+        message = f"frontend is not built ({FRONTEND_DIST} missing): run `npm ci && npm run build` in frontend/"
+        if os.environ.get("REQUIRE_UI_TESTS") == "1":
+            pytest.fail(message, pytrace=False)
+        pytest.skip(message)
+    app_settings.mongo_url, app_settings.mongo_db = TEST_MONGO_URL, db.name
+    app_settings.scheduler_tick_seconds = 0.5
+    site = LiveSite().start()
+    try:
+        yield site
+    finally:
+        site.stop()
+
+
+@pytest.fixture
+async def page(live_site):
+    async with async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        context = await browser.new_context(viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        page.set_default_timeout(15_000)
+        page.failed_api_calls = []
+        page.on(
+            "response",
+            lambda r: page.failed_api_calls.append(f"{r.status} {r.request.method} {r.url}")
+            if "/api/" in r.url and r.status >= 400 else None,
+        )
+        try:
+            yield page
+        finally:
+            await browser.close()
+
+
+async def unlock(page, live_site):
+    await page.goto(live_site.url)
+    await expect(page.get_by_text("API token required")).to_be_visible()
+    await page.fill("#api-token", API_TOKEN)
+    await page.get_by_role("button", name="Unlock").click()
+    await expect(page.get_by_text("Job Intelligence Feed")).to_be_visible()
+
+
+def tab(page, name):
+    return page.locator("nav").get_by_role("button", name=name)
+
+
+async def test_nothing_is_shown_or_requested_without_the_token(page, live_site):
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if "/api/" in r.url else None)
+
+    await page.goto(live_site.url)
+    await expect(page.get_by_text("API token required")).to_be_visible()
+    assert requests == []
+
+    await page.fill("#api-token", "not-the-token-0123456789")
+    await page.get_by_role("button", name="Unlock").click()
+    await expect(page.get_by_text("That token was not accepted.")).to_be_visible()
+    await expect(page.get_by_text("Job Intelligence Feed")).to_have_count(0)
+
+
+async def test_operator_collects_jobs_from_a_board_through_the_ui(
+    page, live_site, db, job_site, apify_platform, anthropic_api
+):
+    apify_platform.execute_runs_in_browser()
+    board_url = job_site.url("/careers")
+    await unlock(page, live_site)
+
+    # --- add the job board ---------------------------------------------------
+    await tab(page, "URL Manager").click()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Fixture Board")
+    await page.fill("#f-url", board_url)
+    await page.get_by_role("button", name="Add Target").click()
+    card = page.locator("div.rounded-xl", has_text="Fixture Board").last
+    await expect(card.get_by_text("Idle")).to_be_visible()
+
+    # --- scan it ---------------------------------------------------------------
+    await card.get_by_title("Scan now").click()
+    await expect(card.get_by_text("Done")).to_be_visible(timeout=60_000)
+    await expect(card.get_by_text(f"{len(JOBS)} jobs")).to_be_visible()
+
+    # --- the postings are in the feed --------------------------------------------
+    await tab(page, "Job Feed").click()
+    for job in JOBS:
+        posting = page.locator("div.rounded-xl", has=page.get_by_role("heading", name=job.title))
+        await expect(posting).to_be_visible()
+        await expect(posting.get_by_text(job.company, exact=True)).to_be_visible()
+        await expect(posting.get_by_text(job.location, exact=True)).to_be_visible()
+        await expect(posting.get_by_text(job.summary)).to_be_visible()
+    await expect(page.get_by_text(f"Showing {len(JOBS)} of {len(JOBS)} jobs")).to_be_visible()
+
+    # --- the run is in the session log ---------------------------------------------
+    await tab(page, "Sessions").click()
+    session = page.locator("div.rounded-xl", has_text="Fixture Board").first
+    await expect(session.get_by_text("Completed")).to_be_visible()
+    await expect(session.get_by_text(f"+{len(JOBS)} new")).to_be_visible()
+    await expect(session.get_by_text("Manual")).to_be_visible()
+
+    # --- and the system reports itself healthy ----------------------------------------
+    await tab(page, "Monitor").click()
+    await expect(page.get_by_text("Scheduler: ok")).to_be_visible()
+    await expect(page.get_by_text("Database: ok")).to_be_visible()
+
+    assert page.failed_api_calls == []
+    assert await db.job_postings.count_documents({}) == len(JOBS)
+
+
+async def test_failed_scan_is_shown_to_the_operator_with_its_reason(
+    page, live_site, job_site, apify_platform, anthropic_api
+):
+    apify_platform.execute_runs_in_browser()
+    await unlock(page, live_site)
+
+    await tab(page, "URL Manager").click()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Blocked Board")
+    await page.fill("#f-url", job_site.url("/forbidden"))
+    await page.get_by_role("button", name="Add Target").click()
+    card = page.locator("div.rounded-xl", has_text="Blocked Board").last
+
+    await card.get_by_title("Scan now").click()
+    await expect(card.get_by_text("Error", exact=True)).to_be_visible(timeout=60_000)
+    await expect(card.get_by_text("could not process any page")).to_be_visible()
+
+    await tab(page, "Sessions").click()
+    session = page.locator("div.rounded-xl", has_text="Blocked Board").first
+    await session.click()  # expand the row for the full error
+    await expect(session.locator("p.whitespace-pre-wrap")).to_contain_text("403")
+    await expect(session.get_by_role("link", name="Open in Apify console")).to_be_visible()
+
+
+async def test_scheduled_target_is_scanned_without_any_click(
+    page, live_site, db, job_site, apify_platform, anthropic_api
+):
+    from datetime import timedelta
+
+    from app.timeutil import utcnow
+
+    apify_platform.execute_runs_in_browser()
+    await db.scrape_targets.insert_one(
+        {"url": job_site.url("/careers"), "name": "Scheduled Board", "active": True,
+         "description": "", "goal": "", "status": "idle", "scrape_count": 0, "job_count": 0,
+         "cron_enabled": True, "cron_interval_minutes": 60,
+         "cron_next_run": utcnow() - timedelta(minutes=1), "created_at": utcnow()}
+    )
+    await unlock(page, live_site)
+
+    await tab(page, "Sessions").click()
+    session = page.locator("div.rounded-xl", has_text="Scheduled Board").first
+    await expect(session.get_by_text("Completed")).to_be_visible(timeout=60_000)
+    await expect(session.get_by_text("Scheduled", exact=True)).to_be_visible()
+
+    await tab(page, "Job Feed").click()
+    await expect(page.get_by_role("heading", name=JOBS[0].title)).to_be_visible()
+
+
+async def test_secrets_are_write_only_in_the_ui(page, live_site, db):
+    await unlock(page, live_site)
+    await tab(page, "Secrets").click()
+    await page.fill("#s-name", "APIFY_TOKEN")
+    await page.fill("#s-value", "apify_api_VALUE_THAT_MUST_NOT_REAPPEAR")
+    await page.get_by_role("button", name="Save").click()
+
+    row = page.locator("div.rounded-xl", has_text="APIFY_TOKEN").last
+    await expect(row.get_by_text("••••••••")).to_be_visible()
+    assert "VALUE_THAT_MUST_NOT_REAPPEAR" not in await page.content()
+    await expect(page.get_by_title("Reveal value")).to_have_count(0)
+
+    await page.locator('button[aria-label="Lock"]').click()
+    await expect(page.get_by_text("API token required")).to_be_visible()
+    assert await page.evaluate("sessionStorage.length + localStorage.length") == 0

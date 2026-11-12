@@ -200,7 +200,7 @@ async def _fetch_pages(
         first = next((m for r in failed for m in r.error_messages), "no error message")
         raise ScrapeFailure(
             f"Apify could not process any page ({len(failed)} failed). "
-            f"First error: {first[:500]}. See {run.console_url}",
+            f"First error: {first[:500].rstrip('.')}. See {run.console_url}",
             stage="fetch",
         )
     if not any(page.text.strip() for page in loaded):
