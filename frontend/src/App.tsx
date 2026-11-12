@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Activity, Bot, Briefcase, Clock, FileText, Globe, KeyRound, Lock, Radar } from 'lucide-react';
 
+import ConfigBanner from '@/components/ConfigBanner';
 import TokenGate from '@/components/TokenGate';
 import { clearToken, getToken, onUnauthorized } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -131,6 +132,7 @@ function Shell({ onLock }: { onLock: () => void }) {
       </div>
 
       <main className="container mx-auto max-w-5xl px-6 pb-16">
+        <ConfigBanner />
         {tab === 'feed'     && <JobFeedPage onOpenDocs={handleOpenDocs} />}
         {tab === 'targets'  && <TargetsPage />}
         {tab === 'agent'    && <AgentConfigPage />}

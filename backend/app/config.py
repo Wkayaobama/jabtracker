@@ -1,6 +1,6 @@
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Shorter tokens are treated as "not configured": the API then refuses every
@@ -118,7 +118,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("VAULT_SEED"),
     )
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # An empty value (``MAX_PAGES_PER_SCRAPE=``) means "not set": the default
+    # applies, rather than an empty string failing to parse as a number.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     @field_validator("cors_allowed_origins")
     @classmethod
@@ -131,4 +133,31 @@ class Settings(BaseSettings):
         return _parse_origins(self.cors_allowed_origins)
 
 
-settings = Settings()
+class InvalidConfiguration(SystemExit):
+    """Raised at startup when a setting has a value the app cannot use. A
+    ``SystemExit`` so the operator sees the message, not a traceback."""
+
+
+def describe_problems(error: ValidationError) -> str:
+    """One line per bad setting, named as it is written in .env."""
+    lines = []
+    for problem in error.errors():
+        name = str(problem["loc"][0]).upper() if problem.get("loc") else "?"
+        message = problem["msg"].removeprefix("Value error, ")
+        given = problem.get("input")
+        shown = f" (got {given!r})" if isinstance(given, (str, int, float)) and "TOKEN" not in name and "KEY" not in name and "SEED" not in name else ""
+        lines.append(f"  {name}: {message}{shown}")
+    return (
+        "Invalid configuration — fix these settings in .env (or the environment) "
+        "and start again:\n" + "\n".join(lines)
+    )
+
+
+def load_settings(**overrides) -> Settings:
+    try:
+        return Settings(**overrides)
+    except ValidationError as error:
+        raise InvalidConfiguration(describe_problems(error)) from None
+
+
+settings = load_settings()

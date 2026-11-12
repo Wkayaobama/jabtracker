@@ -134,16 +134,21 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The documented setup, nothing more: copy the template, set the two
-      # required values, start the stack.
+      # The documented setup, nothing more: copy the template, fill in the
+      # four required values, start the stack. (The two service keys are
+      # placeholders: nothing in CI calls Apify or Anthropic.)
       - name: Create .env as the README describes
         run: |
           cp .env.example .env
           token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          seed="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
           sed -i "s|^API_TOKEN=.*|API_TOKEN=${token}|" .env
+          sed -i "s|^VAULT_SEED=.*|VAULT_SEED=${seed}|" .env
           sed -i "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=sk-ant-ci-placeholder|" .env
+          sed -i "s|^APIFY_TOKEN=.*|APIFY_TOKEN=apify_api_ci_placeholder|" .env
           echo "API_TOKEN=${token}" >> "$GITHUB_ENV"
           echo "::add-mask::${token}"
+          echo "::add-mask::${seed}"
 
       - name: Build images without cache
         run: docker compose build --no-cache
@@ -162,6 +167,29 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5173/api/secrets)" = "401"
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${API_TOKEN}" http://127.0.0.1:5173/api/auth/check)" = "200"
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5173/)" = "200"
+
+      - name: Configuration is reported as complete
+        run: |
+          docker compose logs backend | grep -F "Configuration: complete"
+          curl --fail --silent -H "Authorization: Bearer ${API_TOKEN}" http://127.0.0.1:8000/api/config/status \
+            | python3 -c 'import json, sys; report = json.load(sys.stdin); print(report["checks"]); assert report["ready_to_scan"] is True'
+
+      # The README's backup and restore, on real data: add a target, back up,
+      # delete it, restore, and it has to be there again.
+      - name: Backup and restore round trip
+        run: |
+          auth="Authorization: Bearer ${API_TOKEN}"
+          api=http://127.0.0.1:8000
+          curl --fail --silent -X POST -H "$auth" -H "Content-Type: application/json" \
+            -d '{"url": "https://jobs.example.com/careers", "name": "Backup check"}' "$api/api/targets" > target.json
+          id="$(python3 -c 'import json; print(json.load(open("target.json"))["id"])')"
+          scripts/backup.sh backups/ci.archive.gz
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "$auth" "$api/api/targets/$id")" = "204"
+          test "$(curl --fail --silent -H "$auth" "$api/api/targets")" = "[]"
+          RESTORE_YES=1 scripts/restore.sh backups/ci.archive.gz
+          docker compose up -d --wait --wait-timeout 120
+          curl --fail --silent -H "$auth" "$api/api/targets" \
+            | python3 -c 'import json, sys; names = [t["name"] for t in json.load(sys.stdin)]; print(names); assert names == ["Backup check"]'
 
       - name: Ports are published on loopback only
         run: |

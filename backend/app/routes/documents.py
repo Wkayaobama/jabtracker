@@ -10,7 +10,11 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
+import anthropic
+
+from app import preflight
 from app.claude_examples import stream_chat
+from app.scraping.extraction import explain_api_error
 from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
@@ -210,6 +214,10 @@ class ChatRequest(BaseModel):
 @router.post("/chat")
 async def interview_prep_chat(req: ChatRequest, request: Request):
     db = request.app.state.db
+    # Before any work: without the key nothing below can succeed.
+    problem = preflight.anthropic_key_problem()
+    if problem:
+        raise HTTPException(400, detail=problem)
 
     # Resolve document
     try:
@@ -269,6 +277,9 @@ async def interview_prep_chat(req: ChatRequest, request: Request):
             ):
                 yield f"data: {json.dumps({'text': chunk})}\n\n"
             yield 'data: {"done": true}\n\n'
+        except anthropic.APIError as exc:
+            # The same wording a failed scan uses: what went wrong, what to check.
+            yield f"data: {json.dumps({'error': str(explain_api_error(exc))})}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'error': str(exc)})}\n\n"
 

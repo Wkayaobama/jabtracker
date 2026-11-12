@@ -11,7 +11,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  ShieldAlert,
   Target,
   Trash2,
   X,
@@ -26,6 +25,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn, httpUrl } from '@/lib/utils';
 import { apiFetch } from '@/lib/api';
+import { useConfigStatus } from '@/components/ConfigBanner';
 
 interface ScrapeTarget {
   id: string;
@@ -75,19 +75,6 @@ interface FormState {
   detail_url_pattern: string;
   max_detail_pages: number;
   next_page_selector: string;
-}
-
-interface ApifyStatus {
-  configured: boolean;
-  source: 'env' | 'vault' | null;
-}
-
-interface RevokeResult {
-  ok: boolean;
-  revoked: string[];
-  skipped: string[];
-  message: string;
-  note?: string;
 }
 
 const defaultForm: FormState = {
@@ -168,10 +155,10 @@ export default function TargetsPage() {
   const [scrapingIds, setScrapingIds] = useState<Set<string>>(new Set());
 
   const [targetTypes, setTargetTypes] = useState<TargetTypes | null>(null);
-  const [apifyStatus, setApifyStatus] = useState<ApifyStatus | null>(null);
-  const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-  const [revokeResult, setRevokeResult] = useState<RevokeResult | null>(null);
+  // What is missing is explained by the banner at the top of every page;
+  // here it only decides whether the Scan buttons can be pressed.
+  const config = useConfigStatus();
+  const canScan = !!config?.ready_to_scan;
 
   const fetchTargets = async () => {
     try {
@@ -182,16 +169,8 @@ export default function TargetsPage() {
     }
   };
 
-  const fetchApifyStatus = async () => {
-    try {
-      const res = await apiFetch('/api/scraper/apify-status');
-      if (res.ok) setApifyStatus(await res.json());
-    } catch { /* non-fatal */ }
-  };
-
   useEffect(() => {
     fetchTargets();
-    fetchApifyStatus();
     apiFetch('/api/targets/cron-intervals')
       .then((r) => r.ok ? r.json() : [])
       .then(setIntervals);
@@ -260,27 +239,6 @@ export default function TargetsPage() {
     fetchTargets();
   };
 
-  const handleRevoke = async () => {
-    setRevoking(true);
-    setRevokeResult(null);
-    try {
-      const res = await apiFetch('/api/admin/revoke-keys', { method: 'POST' });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.detail || 'Revoke failed');
-      setRevokeResult(body as RevokeResult);
-    } catch (e: unknown) {
-      setRevokeResult({
-        ok: false,
-        revoked: [],
-        skipped: [],
-        message: e instanceof Error ? e.message : 'Revoke failed.',
-      });
-    } finally {
-      setRevoking(false);
-      setConfirmRevoke(false);
-    }
-  };
-
   const fmt = (iso: string | null) => iso
     ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
     : '—';
@@ -290,20 +248,6 @@ export default function TargetsPage() {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Apify status banner */}
-      {apifyStatus && !apifyStatus.configured && (
-        <Card className="border-destructive/50 bg-destructive/5">
-          <CardContent className="p-3 flex items-center gap-2 text-sm">
-            <AlertCircle className="h-4 w-4 text-destructive shrink-0" />
-            <span>
-              Apify token not configured — scraping is disabled. Set{' '}
-              <code className="font-mono">APIFY_TOKEN</code> in <code>.env</code> or add it
-              under that name on the <strong>Secrets</strong> tab.
-            </span>
-          </CardContent>
-        </Card>
-      )}
-
       {/* Header + actions */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
@@ -318,7 +262,8 @@ export default function TargetsPage() {
               variant="outline"
               size="sm"
               onClick={handleScrapeAll}
-              disabled={!apifyStatus?.configured}
+              disabled={!canScan}
+              title={canScan ? undefined : 'Finish the setup shown at the top of the page first'}
             >
               <RefreshCw className="h-4 w-4 mr-1.5" />Scan All
             </Button>
@@ -326,82 +271,8 @@ export default function TargetsPage() {
           <Button size="sm" onClick={openAdd}>
             <Plus className="h-4 w-4 mr-1.5" />Add URL
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-destructive hover:bg-destructive/10"
-            onClick={() => setConfirmRevoke(true)}
-            disabled={revoking}
-          >
-            <ShieldAlert className="h-4 w-4 mr-1.5" />
-            Revoke All Keys
-          </Button>
         </div>
       </div>
-
-      {/* Revoke confirmation + result */}
-      {confirmRevoke && (
-        <Card className="border-destructive/40">
-          <CardContent className="p-4 space-y-3">
-            <div className="flex items-start gap-2">
-              <ShieldAlert className="h-4 w-4 text-destructive mt-0.5" />
-              <div className="text-sm">
-                <div className="font-medium">Revoke all stored session keys?</div>
-                <p className="text-muted-foreground mt-1">
-                  Clears any deployment / session / OAuth tokens and GitHub entries from
-                  the database. The Apify token and your git remote credentials are
-                  intentionally preserved.
-                </p>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setConfirmRevoke(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="text-destructive hover:bg-destructive/10"
-                onClick={handleRevoke}
-                disabled={revoking}
-              >
-                {revoking && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
-                Confirm Revoke
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-      {revokeResult && (
-        <Card className={cn(revokeResult.ok ? 'border-green-400/40' : 'border-destructive/40')}>
-          <CardContent className="p-4 text-sm space-y-2">
-            <div className="flex items-start gap-2">
-              {revokeResult.ok ? (
-                <CheckCircle2 className="h-4 w-4 text-green-600 mt-0.5" />
-              ) : (
-                <AlertCircle className="h-4 w-4 text-destructive mt-0.5" />
-              )}
-              <div className="flex-1">
-                <div className="font-medium">{revokeResult.message}</div>
-                {revokeResult.revoked.length > 0 && (
-                  <ul className="mt-1 text-muted-foreground list-disc list-inside">
-                    {revokeResult.revoked.map((r) => <li key={r}>{r}</li>)}
-                  </ul>
-                )}
-                {revokeResult.note && (
-                  <p className="text-xs text-muted-foreground mt-2">{revokeResult.note}</p>
-                )}
-              </div>
-              <button
-                onClick={() => setRevokeResult(null)}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       {/* Form */}
       {showForm && (
@@ -647,7 +518,7 @@ export default function TargetsPage() {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <Button variant="outline" size="icon" className="h-7 w-7" title="Scan now"
                       onClick={() => handleScrape(t.id)}
-                      disabled={t.status === 'running' || scrapingIds.has(t.id) || !apifyStatus?.configured}>
+                      disabled={t.status === 'running' || scrapingIds.has(t.id) || !canScan}>
                       {t.status === 'running' || scrapingIds.has(t.id)
                         ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         : <Play className="h-3.5 w-3.5" />}

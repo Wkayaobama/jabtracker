@@ -37,7 +37,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from bson import ObjectId
 
-from app import vault
+from app import preflight
 from app.config import settings
 from app.scraping import budget, crawl_plan, extraction, store
 from app.scraping.apify_gateway import (
@@ -60,14 +60,9 @@ MAX_STORED_CHANGES = 50
 
 _EXTRACTION_PROBLEMS = {"extraction_failed", "output_limit", "extraction_call_limit"}
 
-APIFY_TOKEN_MISSING = (
-    "Apify token not configured. Set APIFY_TOKEN in .env or store it on the "
-    "Secrets page under the name APIFY_TOKEN."
-)
-ANTHROPIC_KEY_MISSING = (
-    "ANTHROPIC_API_KEY is not set, so scraped pages could not be read. Add it "
-    "to .env and restart the backend."
-)
+# Re-exported: the messages a scrape fails with when a key is missing.
+APIFY_TOKEN_MISSING = preflight.APIFY_TOKEN_MISSING
+ANTHROPIC_KEY_MISSING = preflight.ANTHROPIC_KEY_MISSING
 
 
 class ScrapeFailure(Exception):
@@ -84,18 +79,8 @@ class ScrapeFailure(Exception):
 
 async def resolve_apify_token(db) -> tuple[Optional[str], Optional[str]]:
     """Return (token, source). source ∈ {"env", "vault", None}. Env wins."""
-    env_token = (settings.apify_token or "").strip()
-    if env_token:
-        return env_token, "env"
-
-    try:
-        stored = await vault.get_secret(db, "APIFY_TOKEN")
-    except vault.VaultError as exc:
-        log.warning("Cannot read APIFY_TOKEN from the vault: %s", exc)
-        return None, None
-    if stored:
-        return stored, "vault"
-    return None, None
+    token, source, _ = await preflight.apify_token_state(db)
+    return token, source
 
 
 def build_gateway(token: str) -> ApifyGateway:
@@ -107,22 +92,37 @@ def build_gateway(token: str) -> ApifyGateway:
 # Prompt
 # ---------------------------------------------------------------------------
 
-async def build_system_prompt(db, target: dict) -> tuple[str, list, str]:
-    """Agent config + per-target goal → (system prompt, domain focus, goal)."""
+@dataclass(frozen=True)
+class Prompt:
+    """The system prompt of a scrape, and the settings it was built from —
+    each of them a control on the Agent Config or URL Manager page."""
+
+    text: str
+    domain_focus: list
+    overall_goal: str
+    target_goal: str
+
+
+async def build_system_prompt(db, target: dict) -> Prompt:
+    """Agent Config (system prompt, overall goal, domain focus) plus the
+    target's own goal."""
     from app.routes.agent_config import DEFAULT_SYSTEM_PROMPT
 
     agent_cfg = await db.agent_config.find_one({"_id": "default"}) or {}
-    prompt: str = agent_cfg.get("system_prompt") or DEFAULT_SYSTEM_PROMPT
+    text: str = agent_cfg.get("system_prompt") or DEFAULT_SYSTEM_PROMPT
+    overall_goal: str = (agent_cfg.get("goal") or "").strip()
     domain_focus: list = agent_cfg.get("domain_focus") or []
-    target_goal: str = target.get("goal") or ""
+    target_goal: str = (target.get("goal") or "").strip()
+    if overall_goal:
+        text += f"\n\nOverall goal: {overall_goal}"
     if domain_focus:
-        prompt += (
+        text += (
             f"\n\nDomain focus areas: {', '.join(domain_focus)}. "
             "Prioritise and flag roles that match these domains."
         )
     if target_goal:
-        prompt += f"\n\nTarget-specific goal: {target_goal}"
-    return prompt, domain_focus, target_goal
+        text += f"\n\nGoal for this source: {target_goal}"
+    return Prompt(text, domain_focus, overall_goal, target_goal)
 
 
 # ---------------------------------------------------------------------------
@@ -472,7 +472,8 @@ async def run_scrape(
         return
     url: str = target["url"]
 
-    system_prompt, domain_focus, target_goal = await build_system_prompt(db, target)
+    prompt = await build_system_prompt(db, target)
+    system_prompt = prompt.text
 
     session_id = (
         await db.agent_sessions.insert_one(
@@ -485,8 +486,9 @@ async def run_scrape(
                 "completed_at": None,
                 "status": "running",
                 "prompt_used": system_prompt,
-                "domain_focus": domain_focus,
-                "target_goal": target_goal,
+                "domain_focus": prompt.domain_focus,
+                "overall_goal": prompt.overall_goal,
+                "target_goal": prompt.target_goal,
                 "jobs_found": 0,
                 "new_jobs": 0,
                 "error": None,
@@ -548,10 +550,10 @@ async def _scrape(
     system_prompt: str,
 ) -> None:
     # 1. Configuration — fail before anything is spent.
-    token, token_source = await resolve_apify_token(db)
+    token, token_source, token_problem = await preflight.apify_token_state(db)
     if not token:
-        raise ScrapeFailure(APIFY_TOKEN_MISSING, stage="config")
-    if not (settings.anthropic_api_key or "").strip():
+        raise ScrapeFailure(token_problem or APIFY_TOKEN_MISSING, stage="config")
+    if preflight.anthropic_key_problem():
         raise ScrapeFailure(ANTHROPIC_KEY_MISSING, stage="config")
     try:
         plan = crawl_plan.plan_for(target)

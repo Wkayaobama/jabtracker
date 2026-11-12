@@ -14,12 +14,8 @@ operator's limits (app/scraping/crawl_plan.py), not by the request.
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Request
 
-from app.config import settings
-from app.scraping.pipeline import (
-    ANTHROPIC_KEY_MISSING,
-    APIFY_TOKEN_MISSING,
-    resolve_apify_token,
-)
+from app import preflight
+from app.scraping.pipeline import resolve_apify_token
 from app.scraping.service import (
     AlreadyRunning,
     BudgetExhausted,
@@ -31,12 +27,11 @@ router = APIRouter(prefix="/api/scraper", tags=["scraper"])
 
 
 async def _require_credentials(db) -> None:
-    """Refuse to start work that is certain to fail for lack of a key."""
-    token, _ = await resolve_apify_token(db)
-    if not token:
-        raise HTTPException(400, detail=APIFY_TOKEN_MISSING)
-    if not (settings.anthropic_api_key or "").strip():
-        raise HTTPException(400, detail=ANTHROPIC_KEY_MISSING)
+    """Refuse to start work that is certain to fail for lack of a key, and
+    say what to do about it."""
+    blockers = await preflight.scan_blockers(db)
+    if blockers:
+        raise HTTPException(400, detail=" ".join(blockers))
 
 
 @router.get("/apify-status")

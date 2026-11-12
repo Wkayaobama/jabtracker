@@ -29,3 +29,6 @@ service-account*.json
 .mypy_cache/
 .ruff_cache/
 *.log
+
+# Database backups made by scripts/backup.sh (they contain your data)
+backups/

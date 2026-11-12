@@ -5,10 +5,9 @@ from fastapi import Depends, FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer
 
-from app import analytics, database, error_tracker
+from app import analytics, database, error_tracker, preflight
 from app.config import settings
 from app.routes import (
-    admin,
     agent_config,
     documents,
     jobs,
@@ -62,6 +61,9 @@ async def lifespan(app: FastAPI):
     # Created up front: an insert into a missing collection would create an
     # ordinary, unbounded one instead of the intended capped collection.
     await analytics.ensure_capped(db)
+    # Missing keys do not stop the backend — the UI is where an operator
+    # finds out and fixes it — but the log says so straight away.
+    await preflight.log_startup_report(db)
 
     # One service starts every scrape; the scheduler is one of its callers.
     # The scheduler's first tick runs straight away, which also releases any
@@ -116,7 +118,6 @@ def create_app() -> FastAPI:
     app.include_router(sessions.router, dependencies=protected)
     app.include_router(documents.router, dependencies=protected)
     app.include_router(monitor.router, dependencies=protected)
-    app.include_router(admin.router, dependencies=protected)
     app.include_router(secrets.router, dependencies=protected)
 
     @app.get("/api/health")
@@ -141,6 +142,12 @@ def create_app() -> FastAPI:
         response.status_code = 200 if is_ready else 503
         response.headers["Cache-Control"] = "no-store"
         return {"status": "ready" if is_ready else "not_ready", "checks": checks}
+
+    @app.get("/api/config/status", dependencies=protected)
+    async def config_status():
+        """What is configured and what is missing — with what to do about
+        each. Never includes a secret's value."""
+        return await preflight.status(app.state.db)
 
     @app.get("/api/auth/check", dependencies=protected)
     async def auth_check():

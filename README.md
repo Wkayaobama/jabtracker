@@ -1,87 +1,179 @@
 # jabtracker (HR Scout)
 
-A self-hosted, AI-powered job-board scraper and tracker. **React + Vite** (frontend), **FastAPI** (backend), **MongoDB** (database). Talks to Anthropic Claude directly via the Anthropic SDK.
+A self-hosted job-board tracker. You give it the URLs of careers pages; it
+fetches them through [Apify](https://apify.com), has
+[Claude](https://www.anthropic.com/claude) read the postings, and keeps one
+record per posting in MongoDB — new ones added, changed ones updated, closed
+ones marked as no longer listed. Scans run on a schedule or on demand.
 
-This README explains how to run the app locally, what's in the repo, and how to configure your Anthropic key.
+**React + Vite** frontend · **FastAPI** backend · **MongoDB**.
 
 ---
 
 ## Quick start
 
-### Prerequisites
+Everything needed to go from a fresh clone to collected jobs is on this page.
 
-You need **Docker** with the Compose plugin.
+### What you need
 
-| OS | What to install |
+- **Docker** with the Compose plugin — [Docker Desktop](https://docs.docker.com/desktop/)
+  on macOS and Windows, or [Docker Engine](https://docs.docker.com/engine/install/)
+  plus the [Compose plugin](https://docs.docker.com/compose/install/linux/) on
+  Linux. Check with `docker --version` and `docker compose version`.
+- **An Anthropic API key** — create one at
+  [console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys).
+  The account needs credit (Console → Billing).
+- **An Apify API token** — sign up at [apify.com](https://apify.com) and copy the
+  token from
+  [console.apify.com/settings/integrations](https://console.apify.com/settings/integrations).
+  Scans run the public [`apify/web-scraper`](https://apify.com/apify/web-scraper)
+  Actor in your account; the free plan's monthly credit is enough to try it.
+
+Both services charge for use. The app has spending limits switched on by
+default (see [Limits](#limits-and-what-happens-when-one-is-reached)) and shows
+the last 24 hours of usage on the **Monitor** tab.
+
+### 1. Configure
+
+```bash
+cp .env.example .env
+```
+
+Open `.env` and fill in the four values at the top:
+
+| Variable | What to put there |
 |---|---|
-| **macOS** | [Docker Desktop for Mac](https://docs.docker.com/desktop/install/mac-install/) |
-| **Windows** | [Docker Desktop for Windows](https://docs.docker.com/desktop/install/windows-install/) (WSL2 backend recommended) |
-| **Linux** | [Docker Engine](https://docs.docker.com/engine/install/) + the [Compose plugin](https://docs.docker.com/compose/install/linux/) |
+| `API_TOKEN` | A random secret you generate (below). The web UI asks for it; every API request must carry it. |
+| `ANTHROPIC_API_KEY` | Your Anthropic key (`sk-ant-…`). |
+| `APIFY_TOKEN` | Your Apify token (`apify_api_…`). |
+| `VAULT_SEED` | Another random secret you generate. It encrypts what you store on the **Secrets** page. **Keep a copy** — see [Backup and restore](#backup-and-restore). |
 
-Verify with `docker --version` and `docker compose version`.
-
-### Run the app
-
-1. Copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY=sk-ant-...`.
-2. Generate an API access token and put it in `.env` as `API_TOKEN=...`:
+Generate the two random secrets (run it twice):
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-3. From the repo root:
+No Python on the machine? This works too:
 
 ```bash
-docker compose up --build
+openssl rand -base64 32
 ```
 
-The app starts on:
+(Instead of putting `APIFY_TOKEN` in `.env`, you can leave it empty and store
+it later on the **Secrets** page under the name `APIFY_TOKEN`.)
 
-- **Frontend:** [http://localhost:5173](http://localhost:5173) (configurable via `FRONTEND_PORT`)
-- **Backend:** [http://localhost:8000](http://localhost:8000) (configurable via `BACKEND_PORT`)
+### 2. Start
 
-Open the frontend and paste the `API_TOKEN` when asked.
+```bash
+docker compose up -d --build
+```
 
-`docker compose ps` shows when the stack is ready: `mongo` and `backend`
-report `healthy` (the backend's check is `GET /api/ready`, which answers `200`
-only while it can reach MongoDB), and the frontend starts once the backend is
-healthy.
+Wait until everything is up:
 
-The frontend hot-reloads on file changes. The backend reloads on Python file changes.
+```bash
+docker compose ps
+```
 
-### Stopping the app
+`mongo`, `backend` and `frontend` should show `healthy`. The backend also says
+whether the configuration is complete:
+
+```bash
+docker compose logs backend
+```
+
+Look for `Configuration: complete — scans can run.` If something is missing,
+that line is replaced by one that names the setting and what to do.
+
+### 3. Your first scan
+
+1. Open [http://localhost:5173](http://localhost:5173) and paste the
+   `API_TOKEN` from your `.env`. (A red banner at the top means a key is still
+   missing; it says which.)
+2. **URL Manager → Add URL.** Give it a label and the address of a page that
+   lists job openings, then **Add Target**. Leave *What to collect* on
+   **Single page** for now ([what the options mean](#what-gets-collected)).
+3. Press **▶ Scan now** on the target. It shows *Scanning…* — typically for
+   one to two minutes — and then one of:
+   - **Done** — open **Job Feed** to see the postings;
+   - **Partial** — postings were stored, and the target says what was left out;
+   - **Error** — the target shows the reason; **Sessions** has the full detail.
+4. To repeat it automatically, edit the target (pencil icon), switch on
+   **Automated scanning** and pick a frequency.
+
+### 4. Check the whole chain from the command line (optional)
+
+```bash
+python3 backend/scripts/check_real_scrape.py https://jobs.example.com/careers
+```
+
+It does what step 3 does — through the same API the UI uses — and prints each
+stage: configuration, the Apify run, how many postings Claude found, and the
+first few of them, or the reason for a failure and what to check. It runs one
+real scan on your Apify and Anthropic accounts (a single page).
+
+### Stopping and updating
 
 ```bash
 docker compose down
 ```
 
-To also delete the MongoDB volume (loses all stored data — **be careful**):
+stops the app and keeps your data. After pulling a new version:
 
 ```bash
-docker compose down -v
+docker compose up -d --build
 ```
+
+Existing data is brought up to date automatically when the backend starts.
+
+`docker compose down -v` also deletes the database volume — **all stored
+data**. Make a [backup](#backup-and-restore) first if you might want it back.
 
 ---
 
-## Environment
+## Configuration
 
-Configuration lives in `.env` at the repo root.
+All configuration is in `.env`; `.env.example` lists every setting with its
+default. After changing `.env`, run `docker compose up -d` again. An empty
+value means "use the default". A value the app cannot use (a word where a
+number belongs, for instance) stops the backend at startup with a message
+naming the setting — see it with `docker compose logs backend`.
 
-| Variable | Purpose | Required |
+| Variable | Purpose | Default |
 |---|---|---|
-| `PROJECT_ID` | Display name (used in API title and Mongo DB name) | No (defaults to `jabtracker`) |
-| `MONGO_DB` | Mongo database name | No (defaults to `jabtracker`) |
-| `API_TOKEN` | Shared secret required on every API request (`Authorization: Bearer ...`). 16+ characters. | **Yes** |
-| `ANTHROPIC_API_KEY` | Direct Anthropic API key. Get one at [console.anthropic.com](https://console.anthropic.com/). | **Yes** |
-| `AI_MODEL` | Default model for chat / extraction calls. | No (defaults to `claude-sonnet-4-6`) |
-| `FRONTEND_PORT` | Host port the frontend binds to. | No (defaults to `5173`) |
-| `BACKEND_PORT` | Host port the backend binds to. | No (defaults to `8000`) |
-| `BIND_ADDRESS` | Host address the two ports are published on. | No (defaults to `127.0.0.1`) |
-| `CORS_ALLOWED_ORIGINS` | Extra browser origins allowed to call the API, comma-separated. Wildcards are rejected. | No (defaults to none) |
-| `INACTIVE_AFTER_MISSED_RUNS` | Complete scans in a row a posting must be missing from before it is marked inactive — see [How jobs are tracked over time](#how-jobs-are-tracked-over-time). | No (defaults to `2`) |
-| `MAX_PAGES_PER_SCRAPE`, `MAX_EXTRACTION_CALLS_PER_SCRAPE`, `DAILY_PAGE_BUDGET`, `DAILY_EXTRACTION_CALL_BUDGET`, `EXTRACTION_CHUNK_CHARS`, `APIFY_RUN_TIMEOUT_SECS` | Crawl and spending limits — see [What gets collected](#what-gets-collected). | No |
+| `API_TOKEN` | Shared secret required on every API request (`Authorization: Bearer …`). 16+ characters. | **required** |
+| `ANTHROPIC_API_KEY` | Reads scraped pages; powers the interview-prep chat. | **required** |
+| `APIFY_TOKEN` | Fetches job boards. May instead be stored on the Secrets page; `.env` wins if both are set. | **required** |
+| `VAULT_SEED` | Encrypts secrets stored on the Secrets page. | required for that page |
+| `AI_MODEL` | Claude model used for reading pages and for chat. | `claude-sonnet-4-6` |
+| `PROJECT_ID` | Display name (the API title). | `jabtracker` |
+| `MONGO_DB` | MongoDB database name. | `jabtracker` |
+| `FRONTEND_PORT`, `BACKEND_PORT` | Ports on this machine. | `5173`, `8000` |
+| `BIND_ADDRESS` | Address those ports are published on. | `127.0.0.1` (this machine only) |
+| `CORS_ALLOWED_ORIGINS` | Extra browser origins allowed to call the API, comma-separated. Wildcards are rejected. | none |
+| `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. | `INFO` |
+| `MAX_PAGES_PER_SCRAPE`, `MAX_EXTRACTION_CALLS_PER_SCRAPE`, `DAILY_PAGE_BUDGET`, `DAILY_EXTRACTION_CALL_BUDGET`, `EXTRACTION_CHUNK_CHARS`, `APIFY_RUN_TIMEOUT_SECS`, `APIFY_MEMORY_MBYTES` | Crawl and spending limits — see [What gets collected](#what-gets-collected). | see there |
+| `INACTIVE_AFTER_MISSED_RUNS` | Complete scans in a row a posting must be missing from before it is marked inactive — see [How jobs are tracked over time](#how-jobs-are-tracked-over-time). | `2` |
+| `SCHEDULER_TICK_SECONDS`, `MAX_CONCURRENT_SCRAPES`, `SCRAPE_DEADLINE_SECONDS`, `SCRAPE_HEARTBEAT_SECONDS`, `SCRAPE_STALE_AFTER_SECONDS`, `SHUTDOWN_GRACE_SECONDS` | Scheduling — see [Scheduling and recovery](#scheduling-and-recovery). | see `.env.example` |
 
-The app talks directly to `api.anthropic.com` — there is no LLM gateway, no proxy.
+The app talks directly to `api.anthropic.com` and `api.apify.com` — there is no
+gateway or proxy in between.
+
+### Settings in the web UI
+
+| Where | Control | What it does |
+|---|---|---|
+| **Agent Config** | System prompt | The instructions Claude gets on every scan. |
+| | Overall goal | Added to the prompt of every scan, for every source. |
+| | Domain focus | Added to the prompt as areas to prioritise. |
+| | Per-source goal | Added to the prompt for that source only (also editable on the target). |
+| **URL Manager** | Target type, page limits, posting-page pattern | What a scan of that target loads — [What gets collected](#what-gets-collected). |
+| | Automated scanning, frequency | The schedule — [Scheduling and recovery](#scheduling-and-recovery). |
+| | Active | Whether **Scan All** and the schedule include the target. |
+| **Secrets** | `APIFY_TOKEN` | The Apify token, as an alternative to `.env`. It is the only name the app reads from there; others are refused. |
+
+Each scan's **Sessions** entry shows the exact prompt that was sent, so the
+effect of a change can be checked after the next scan.
 
 ---
 
@@ -223,6 +315,69 @@ scheduler's last error and what is being scanned right now
 
 ---
 
+## Backup and restore
+
+Everything the app stores is in its MongoDB database: targets, jobs and their
+history, scan sessions, uploaded documents, agent settings and the encrypted
+secrets. Two scripts copy it out and back (run them from the repository root
+while the stack is up):
+
+```bash
+scripts/backup.sh
+```
+
+writes `backups/<database>-<UTC time>.archive.gz` (or the path you give it).
+The app can keep running.
+
+```bash
+scripts/restore.sh backups/jabtracker-20261112T220000Z.archive.gz
+```
+
+replaces the database's contents with the backup. It asks before doing so,
+stops the backend while it works and starts it again afterwards.
+
+**Also keep a copy of `.env` — `VAULT_SEED` above all.** It is not in the
+backup, deliberately: the secrets in a backup can only be decrypted with the
+`VAULT_SEED` they were saved with. If the seed is lost, nothing else is: the
+app says the stored token cannot be read, and you save it again on the Secrets
+page (or put it in `.env`).
+
+To move to another machine: copy the repository, your `.env` and a backup
+file there, run `docker compose up -d --build`, then `scripts/restore.sh`.
+
+To run backups on a schedule, call `scripts/backup.sh` from cron (it exits
+non-zero if it could not write a backup) and copy the `backups/` folder
+somewhere else.
+
+---
+
+## Troubleshooting
+
+Start with `docker compose ps` (is everything `healthy`?),
+`docker compose logs backend`, and the **Monitor** and **Sessions** tabs. A scan
+that fails always says why; the common messages:
+
+| What you see | What it means | What to do |
+|---|---|---|
+| UI: *That token was not accepted* · API: `401` | The token sent is not the `API_TOKEN` in `.env`. | Paste the exact value; restart the stack after changing `.env`. |
+| API: `503` *API_TOKEN is not configured…* | `API_TOKEN` is empty or shorter than 16 characters. | Generate one (Quick start, step 1) and `docker compose up -d`. |
+| Red banner *Setup is not finished* · scans refused with `400` | A required key is missing. The message names it. | Set it in `.env` and `docker compose up -d` (or, for Apify, store it on the Secrets page). |
+| *Apify rejected the API token (401)* | The Apify token is wrong or revoked. | Copy it again from the Apify console. |
+| *Anthropic rejected the API key (401)* | The Anthropic key is wrong or revoked. | Create a new key; update `.env`. |
+| *Anthropic rate limit or credit limit reached (429)* | The Anthropic account is out of credit or rate-limited. | Add credit (Console → Billing) or wait; the scan can be started again. |
+| *Anthropic does not know model …(404)* | `AI_MODEL` names a model your key cannot use. | Fix `AI_MODEL` in `.env`. |
+| *Apify could not process any page … 403* / *Request blocked* | The site refuses automated visitors. | Not every site can be scanned; try the company's page on its applicant-tracking system (Greenhouse, Lever, …) instead. |
+| *The page loaded but contained no readable text* | The page needs a login, or shows nothing without interaction. | Use a page that lists the openings directly. |
+| **Done**, but 0 jobs | The page loaded and Claude found no postings on it. | Check the URL in a browser; if the openings are on a following page or behind links, see [What gets collected](#what-gets-collected). |
+| **Partial** | A limit was reached or a page failed; the target and the session list each reason. | Raise the limit named in the reason, or leave it — what was collected is kept. |
+| `429` *The 24-hour … budget is used up* | A daily spending limit was reached. | Wait, or raise `DAILY_PAGE_BUDGET` / `DAILY_EXTRACTION_CALL_BUDGET`. |
+| Scheduled scans do not start | Monitor shows why: scheduler not `ok`, a missing key, or a budget used up. | Follow the message shown there. |
+| *An APIFY_TOKEN is stored … but cannot be decrypted* | `VAULT_SEED` changed since the token was saved. | Restore the old `VAULT_SEED`, or delete the secret and save it again. |
+| Backend not `healthy`; log says *Invalid configuration* | A setting in `.env` has a value the app cannot use. | The log line names the setting and the problem. |
+| Backend not `healthy`; log says *MongoDB … did not answer* | The database container is not running. | `docker compose up -d`; check `docker compose logs mongo`. |
+
+---
+
 ## Security
 
 - **Every API route requires the token.** Requests without a valid
@@ -254,37 +409,50 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 .
 ├── backend/
 │   ├── app/
-│   │   ├── __init__.py
-│   │   ├── main.py             # FastAPI entrypoint — routes + lifespan-managed Mongo
-│   │   ├── config.py           # Settings (pydantic-settings reads .env)
-│   │   ├── claude_examples.py  # AI cookbook: chat, stream, vision, tools (Anthropic SDK)
-│   │   ├── error_tracker.py    # In-memory error ring buffer + middleware
-│   │   ├── analytics.py        # Telemetry
-│   │   ├── scheduler.py        # Cron loop for scheduled scrapes
-│   │   ├── scraping/           # Apify gateway, page function, extraction + validation, pipeline
-│   │   └── routes/             # jobs, targets, sessions, scraper, documents, monitor, agent_config
+│   │   ├── main.py             # FastAPI app: routes, startup, readiness
+│   │   ├── config.py           # Every setting, with its default (reads .env)
+│   │   ├── preflight.py        # "Is everything configured?" — and what to do if not
+│   │   ├── security.py         # API token check on every route
+│   │   ├── vault.py            # Encryption for the Secrets page
+│   │   ├── scheduler.py        # Starts due scans; reports its own health
+│   │   ├── database.py         # MongoDB connection and indexes
+│   │   ├── scraping/
+│   │   │   ├── service.py      # Starts, supervises and recovers scans (one path for all)
+│   │   │   ├── pipeline.py     # One scan: fetch → read → validate → store
+│   │   │   ├── crawl_plan.py   # Target types and page limits
+│   │   │   ├── page_function.js# Runs inside the page on Apify
+│   │   │   ├── apify_gateway.py# The only code that talks to Apify
+│   │   │   ├── extraction.py   # Asking Claude; validating what comes back
+│   │   │   ├── identity.py     # What makes two readings the same posting
+│   │   │   ├── store.py        # One record per posting: upserts, history, inactive rule
+│   │   │   └── budget.py       # 24-hour spending limits
+│   │   ├── routes/             # targets, scraper, jobs, sessions, documents, monitor, agent_config, secrets
+│   │   ├── claude_examples.py  # Anthropic SDK helpers (chat, streaming)
+│   │   ├── analytics.py, error_tracker.py   # Request telemetry for the Monitor tab
 │   ├── tests/                  # pytest suite (needs a MongoDB, see below)
-│   ├── scripts/                # check_regression_guards.py
+│   ├── scripts/
+│   │   ├── check_real_scrape.py        # One real scan, end to end (Quick start, step 4)
+│   │   └── check_regression_guards.py  # CI: known bugs must stay caught
 │   ├── Dockerfile
 │   ├── requirements.in         # direct dependencies — edit this one
 │   ├── requirements.txt        # generated lock: every package pinned with hashes
 │   └── requirements-dev.txt    # generated lock: runtime + test tooling
 ├── frontend/
 │   ├── src/
-│   │   ├── main.tsx            # React entrypoint
-│   │   ├── App.tsx             # Root component
-│   │   ├── index.css           # Tailwind directives + HSL design tokens (light + dark)
-│   │   ├── components/ui/      # shadcn primitives (button, card, input, ...)
-│   │   ├── pages/              # Per-feature pages
-│   │   └── lib/utils.ts        # cn() helper (clsx + tailwind-merge)
-│   ├── package.json
-│   ├── tailwind.config.ts
-│   ├── vite.config.ts          # Proxies /api/* → http://backend:8000
+│   │   ├── App.tsx             # Shell: token gate, tabs, setup banner
+│   │   ├── pages/              # Job Feed, URL Manager, Agent Config, Sessions, Documents, Monitor, Secrets
+│   │   ├── components/         # TokenGate, ConfigBanner, ui/ primitives
+│   │   └── lib/                # api.ts (authenticated fetch), utils.ts
+│   ├── package.json, package-lock.json
+│   ├── vite.config.ts          # Proxies /api/* → the backend
 │   └── Dockerfile
+├── scripts/
+│   ├── backup.sh               # Database → one compressed file
+│   └── restore.sh              # …and back
+├── docs/                       # Decision records
 ├── .github/workflows/ci.yml    # CI: build, tests, regression guards, container startup
 ├── docker-compose.yml          # backend + frontend + mongo
-├── .env                        # Configuration (see Environment)
-├── LICENSE
+├── .env.example                # Every setting, documented — copy to .env
 └── README.md
 ```
 
@@ -299,7 +467,7 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 
 ---
 
-## Customizing
+## Development
 
 Edit any file freely. The frontend hot-reloads; the backend auto-reloads on Python file changes (`docker-compose.yml` starts it with `--reload`; the image on its own does not).
 

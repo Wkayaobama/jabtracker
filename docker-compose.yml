@@ -40,23 +40,38 @@ services:
     # runs without --reload.
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     environment:
+      # Every backend setting documented in the README is passed through here;
+      # one that is not listed would be silently ignored inside the container.
+      # An empty value means "use the default" (see backend/app/config.py),
+      # so the defaults live in one place only.
       - PROJECT_NAME=${PROJECT_ID:-jabtracker}
       - MONGO_URL=mongodb://mongo:27017
       - MONGO_DB=${MONGO_DB:-jabtracker}
+      - LOG_LEVEL=${LOG_LEVEL:-}
+      # Access and credentials
       - API_TOKEN=${API_TOKEN:-}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - AI_MODEL=${AI_MODEL:-claude-sonnet-4-6}
+      - AI_MODEL=${AI_MODEL:-}
       - APIFY_TOKEN=${APIFY_TOKEN:-}
       - VAULT_SEED=${VAULT_SEED:-}
-      # Crawl and spending limits (see "What gets collected" in the README).
-      - MAX_PAGES_PER_SCRAPE=${MAX_PAGES_PER_SCRAPE:-60}
-      - MAX_EXTRACTION_CALLS_PER_SCRAPE=${MAX_EXTRACTION_CALLS_PER_SCRAPE:-40}
-      - DAILY_PAGE_BUDGET=${DAILY_PAGE_BUDGET:-2000}
-      - DAILY_EXTRACTION_CALL_BUDGET=${DAILY_EXTRACTION_CALL_BUDGET:-1000}
-      - EXTRACTION_CHUNK_CHARS=${EXTRACTION_CHUNK_CHARS:-20000}
-      - APIFY_RUN_TIMEOUT_SECS=${APIFY_RUN_TIMEOUT_SECS:-600}
-      - INACTIVE_AFTER_MISSED_RUNS=${INACTIVE_AFTER_MISSED_RUNS:-2}
+      # Crawl and spending limits ("What gets collected" in the README)
+      - MAX_PAGES_PER_SCRAPE=${MAX_PAGES_PER_SCRAPE:-}
+      - MAX_EXTRACTION_CALLS_PER_SCRAPE=${MAX_EXTRACTION_CALLS_PER_SCRAPE:-}
+      - DAILY_PAGE_BUDGET=${DAILY_PAGE_BUDGET:-}
+      - DAILY_EXTRACTION_CALL_BUDGET=${DAILY_EXTRACTION_CALL_BUDGET:-}
+      - EXTRACTION_CHUNK_CHARS=${EXTRACTION_CHUNK_CHARS:-}
+      - APIFY_RUN_TIMEOUT_SECS=${APIFY_RUN_TIMEOUT_SECS:-}
+      - APIFY_MEMORY_MBYTES=${APIFY_MEMORY_MBYTES:-}
+      # Tracking ("How jobs are tracked over time")
+      - INACTIVE_AFTER_MISSED_RUNS=${INACTIVE_AFTER_MISSED_RUNS:-}
+      # Scheduling and recovery
+      - SCHEDULER_TICK_SECONDS=${SCHEDULER_TICK_SECONDS:-}
+      - MAX_CONCURRENT_SCRAPES=${MAX_CONCURRENT_SCRAPES:-}
+      - SCRAPE_DEADLINE_SECONDS=${SCRAPE_DEADLINE_SECONDS:-}
+      - SCRAPE_HEARTBEAT_SECONDS=${SCRAPE_HEARTBEAT_SECONDS:-}
+      - SCRAPE_STALE_AFTER_SECONDS=${SCRAPE_STALE_AFTER_SECONDS:-}
+      - SHUTDOWN_GRACE_SECONDS=${SHUTDOWN_GRACE_SECONDS:-}
     depends_on:
       mongo:
         condition: service_healthy

@@ -548,7 +548,7 @@ def build_user_message(
     )
 
 
-def _explain(exc: Exception) -> ExtractionError:
+def explain_api_error(exc: Exception) -> ExtractionError:
     model = settings.ai_model
     if isinstance(exc, anthropic.AuthenticationError):
         return FatalExtractionError(
@@ -641,7 +641,7 @@ async def extract_jobs(
                 messages=messages,
             )
         except anthropic.APIError as exc:
-            raise _explain(exc) from exc
+            raise explain_api_error(exc) from exc
 
         if usage is not None and getattr(response, "usage", None) is not None:
             usage.input_tokens += getattr(response.usage, "input_tokens", 0) or 0

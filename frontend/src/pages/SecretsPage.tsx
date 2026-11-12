@@ -11,12 +11,20 @@ interface SecretRow {
   masked_value: string;
   created_at: string;
   updated_at: string;
+  // False for a name saved by an older version that the app does not read.
+  used: boolean;
+}
+
+interface UsableName {
+  variable_name: string;
+  purpose: string;
 }
 
 export default function SecretsPage() {
   const [secrets, setSecrets] = useState<SecretRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [name, setName] = useState('');
+  const [name, setName] = useState('APIFY_TOKEN');
+  const [usable, setUsable] = useState<UsableName[]>([]);
   const [value, setValue] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +40,12 @@ export default function SecretsPage() {
 
   useEffect(() => {
     fetchSecrets();
+    apiFetch('/api/secrets/names')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((names: UsableName[]) => {
+        setUsable(names);
+        if (names.length > 0) setName(names[0].variable_name);
+      });
   }, []);
 
   const handleUpsert = async (e: React.FormEvent) => {
@@ -52,7 +66,6 @@ export default function SecretsPage() {
         const body = await res.json().catch(() => ({ detail: 'Request failed' }));
         throw new Error(body.detail || 'Request failed');
       }
-      setName('');
       setValue('');
       fetchSecrets();
     } catch (err: unknown) {
@@ -75,9 +88,10 @@ export default function SecretsPage() {
       <div>
         <h2 className="text-2xl font-semibold tracking-tight">Secrets</h2>
         <p className="text-sm text-muted-foreground mt-0.5">
-          Encrypted, write-only store. Values are Fernet-encrypted at rest using VAULT_SEED
-          and used only by the backend — once saved they cannot be displayed again, only
-          replaced or deleted.
+          Encrypted, write-only store for the credentials the backend can read from here
+          instead of from <code className="font-mono">.env</code>. Values are encrypted at
+          rest with <code className="font-mono">VAULT_SEED</code> and used only by the
+          backend — once saved they cannot be displayed again, only replaced or deleted.
         </p>
       </div>
 
@@ -86,13 +100,17 @@ export default function SecretsPage() {
           <form onSubmit={handleUpsert} className="space-y-3">
             <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
               <div className="space-y-1.5">
-                <Label htmlFor="s-name">Variable name</Label>
-                <Input
+                <Label htmlFor="s-name">Secret</Label>
+                <select
                   id="s-name"
-                  placeholder="APIFY_TOKEN"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                />
+                >
+                  {(usable.length > 0 ? usable : [{ variable_name: 'APIFY_TOKEN', purpose: '' }]).map((u) => (
+                    <option key={u.variable_name} value={u.variable_name}>{u.variable_name}</option>
+                  ))}
+                </select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="s-value">Value</Label>
@@ -113,9 +131,12 @@ export default function SecretsPage() {
                 Save
               </Button>
             </div>
+            <p className="text-xs text-muted-foreground">
+              {usable.find((u) => u.variable_name === name)?.purpose}
+            </p>
             {error && (
-              <p className="text-sm text-destructive flex items-center gap-1.5">
-                <AlertCircle className="h-3.5 w-3.5" />
+              <p className="text-sm text-destructive flex items-start gap-1.5">
+                <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                 {error}
               </p>
             )}
@@ -144,7 +165,14 @@ export default function SecretsPage() {
                     <KeyRound className="h-4 w-4 text-primary" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="font-medium text-sm">{s.variable_name}</div>
+                    <div className="font-medium text-sm">
+                      {s.variable_name}
+                      {s.used === false && (
+                        <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[11px] font-normal text-muted-foreground">
+                          not used by the app — safe to delete
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-muted-foreground font-mono mt-0.5 truncate">
                       {s.masked_value}
                     </div>

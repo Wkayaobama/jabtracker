@@ -265,7 +265,8 @@ async def test_documents_upload_list_download_delete(client, db):
     assert (await client.get(f"/api/documents/{OID}/download", headers=AUTH)).status_code == 404
 
 
-async def test_interview_chat_streams_with_document_and_job_context(client, db, monkeypatch):
+async def test_interview_chat_streams_with_document_and_job_context(client, db, monkeypatch, app_settings):
+    app_settings.anthropic_api_key = "sk-ant-test"
     job_id = await _job(db)
     uploaded = await client.post(
         f"/api/documents/upload/{job_id}",
@@ -311,7 +312,8 @@ async def test_interview_chat_streams_with_document_and_job_context(client, db, 
     ).status_code == 404
 
 
-async def test_interview_chat_reports_upstream_errors_in_the_stream(client, db, monkeypatch):
+async def test_interview_chat_reports_upstream_errors_in_the_stream(client, db, monkeypatch, app_settings):
+    app_settings.anthropic_api_key = "sk-ant-test"
     job_id = await _job(db)
     doc_id = (
         await client.post(
@@ -321,7 +323,7 @@ async def test_interview_chat_reports_upstream_errors_in_the_stream(client, db, 
     ).json()["id"]
 
     async def failing_stream_chat(**kwargs):
-        raise RuntimeError("ANTHROPIC_API_KEY is not set")
+        raise RuntimeError("the connection dropped")
         yield  # pragma: no cover
 
     monkeypatch.setattr("app.routes.documents.stream_chat", failing_stream_chat)
@@ -330,7 +332,7 @@ async def test_interview_chat_reports_upstream_errors_in_the_stream(client, db, 
         json={"doc_id": doc_id, "job_id": job_id, "message": "x"},
     )
     assert response.status_code == 200
-    assert response.text == 'data: {"error": "ANTHROPIC_API_KEY is not set"}\n\n'
+    assert response.text == 'data: {"error": "the connection dropped"}\n\n'
 
 
 # ---------------------------------------------------------------------------

@@ -84,7 +84,7 @@ async def test_successful_scrape_stores_validated_jobs(db, scrape, make_target, 
     # Claude got the page text and the per-target goal.
     request = anthropic_api.last_request
     assert "Senior Backend Engineer" in request["messages"][0]["content"]
-    assert "Target-specific goal: backend roles" in request["system"]
+    assert "Goal for this source: backend roles" in request["system"]
 
 
 async def test_scraping_again_adds_nothing_new(db, scrape, make_target, use_gateway, anthropic_api):
@@ -241,7 +241,8 @@ async def test_missing_apify_token_fails_before_any_call(db, scrape, make_target
     await scrape(target_id)
     session, target, _ = await outcome(db, target_id)
 
-    assert_failed(session, target, "Apify token not configured", "APIFY_TOKEN", stage="config")
+    assert_failed(session, target, "The Apify token is not configured", "APIFY_TOKEN",
+                  "console.apify.com", "Secrets page", stage="config")
     assert anthropic_api.requests == []
 
 

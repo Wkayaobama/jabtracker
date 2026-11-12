@@ -230,7 +230,7 @@ async def test_no_endpoint_returns_a_stored_secret_value(app, client, db):
     assert secret not in listing.text
     assert listing.json()[0]["variable_name"] == "APIFY_TOKEN"
     assert set(listing.json()[0]) == {
-        "variable_name", "masked_value", "created_at", "updated_at"
+        "variable_name", "masked_value", "created_at", "updated_at", "used"
     }
 
     saved = await client.post(

@@ -109,6 +109,6 @@ async def test_a_scrape_takes_no_limits_from_the_request(client, make_target, ap
         f"/api/scraper/run/{target_id}", headers=AUTH, json={"max_items": 100000, "max_pages": 100000}
     )
     # Refused for the missing token — the body is simply not part of the API.
-    assert response.status_code == 400 and "Apify token not configured" in response.json()["detail"]
+    assert response.status_code == 400 and "The Apify token is not configured" in response.json()["detail"]
     schema = (await client.get("/api/openapi.json")).json()
     assert "requestBody" not in schema["paths"]["/api/scraper/run/{target_id}"]["post"]

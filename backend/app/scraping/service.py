@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from bson import ObjectId
 from pymongo import ReturnDocument
 
+from app import preflight
 from app.config import settings
 from app.scraping import budget, pipeline
 from app.timeutil import utcnow
@@ -72,6 +73,9 @@ class ScrapeService:
         # True while scheduled scrapes are being held back by a daily budget.
         self.budget_blocked = False
         self._budget_block_logged = False
+        # Why scheduled scrapes are not being started for lack of
+        # configuration (a missing key); empty when they can run.
+        self.config_blockers: list[str] = []
 
     # ------------------------------------------------------------------
     # Claiming
@@ -159,6 +163,14 @@ class ScrapeService:
         """
         self._ensure_open()
         now = now or utcnow()
+        # Without the keys every run would fail before doing anything. Due
+        # targets stay due and start once the configuration is complete.
+        blockers = await preflight.scan_blockers(self.db)
+        if blockers and blockers != self.config_blockers:
+            log.warning("Scheduled scrapes are waiting: %s", " ".join(blockers))
+        self.config_blockers = blockers
+        if blockers:
+            return []
         # With the budget spent, due targets simply stay due: they start as
         # soon as the rolling window frees some budget, not an interval later.
         usage = await self.usage_last_24h(now)
@@ -377,6 +389,9 @@ class ScrapeService:
             "instance_id": self.instance_id,
             "running": self.running,
             "max_concurrent": settings.max_concurrent_scrapes,
+            # Why scheduled scans are not being started, if they are not.
+            "scheduled_scans_waiting_for": self.config_blockers
+            + (["The 24-hour budget is used up."] if self.budget_blocked else []),
         }
 
     async def wait_idle(self) -> None:

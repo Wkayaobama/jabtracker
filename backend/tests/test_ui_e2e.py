@@ -318,10 +318,82 @@ async def test_scheduled_target_is_scanned_without_any_click(
     await expect(page.get_by_role("heading", name=JOBS[0].title)).to_be_visible()
 
 
+async def test_missing_keys_are_explained_in_the_ui_and_scans_wait_for_them(
+    page, live_site, db, job_site, app_settings
+):
+    """A fresh installation without its keys: every page says what is missing
+    and what to do, the Scan button cannot be pressed, and saving the Apify
+    token on the Secrets page is enough to clear that part."""
+    app_settings.apify_token = ""
+    app_settings.anthropic_api_key = ""
+    await unlock(page, live_site)
+
+    banner = page.get_by_role("alert")
+    await expect(banner.get_by_text("Setup is not finished — scans cannot run yet")).to_be_visible()
+    await expect(banner.get_by_text("ANTHROPIC_API_KEY", exact=True)).to_be_visible()
+    await expect(banner.get_by_text("APIFY_TOKEN", exact=True)).to_be_visible()
+    await expect(banner.get_by_text("console.apify.com", exact=False)).to_be_visible()
+
+    # The banner is on every page, and Scan is not available.
+    await tab(page, "URL Manager").click()
+    await expect(banner).to_be_visible()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Board")
+    await page.fill("#f-url", job_site.url("/careers"))
+    await page.get_by_role("button", name="Add Target").click()
+    card = page.locator("div.rounded-xl", has_text="Board").last
+    await expect(card.get_by_title("Scan now")).to_be_disabled()
+    # The control that did nothing is gone.
+    await expect(page.get_by_text("Revoke All Keys")).to_have_count(0)
+
+    # Supplying the Apify token on the Secrets page removes it from the list...
+    await tab(page, "Secrets").click()
+    await page.fill("#s-value", "apify_api_from_the_secrets_page")
+    await page.get_by_role("button", name="Save").click()
+    await expect(banner.get_by_text("APIFY_TOKEN", exact=True)).to_have_count(0, timeout=30_000)
+    # ...and the Anthropic key, which lives in .env, is still asked for.
+    await expect(banner.get_by_text("ANTHROPIC_API_KEY", exact=True)).to_be_visible()
+
+    app_settings.anthropic_api_key = "sk-ant-test"      # the operator edits .env and restarts
+    await expect(banner).to_have_count(0, timeout=30_000)
+    await tab(page, "URL Manager").click()
+    await expect(card.get_by_title("Scan now")).to_be_enabled()
+
+
+async def test_the_overall_goal_set_in_the_ui_is_in_the_prompt_of_the_next_scan(
+    page, live_site, db, job_site, apify_platform, anthropic_api
+):
+    apify_platform.execute_runs_in_browser()
+    await unlock(page, live_site)
+
+    await tab(page, "Agent Config").click()
+    await page.fill("#agent-goal", "Find roles that allow remote work")
+    await page.get_by_role("button", name="Save").first.click()
+    await expect(page.get_by_text("Added to the prompt of every scan")).to_be_visible()
+
+    await tab(page, "URL Manager").click()
+    await page.get_by_role("button", name="Add URL").click()
+    await page.fill("#f-name", "Fixture Board")
+    await page.fill("#f-url", job_site.url("/careers"))
+    await page.get_by_role("button", name="Add Target").click()
+    card = page.locator("div.rounded-xl", has_text="Fixture Board").last
+    await card.get_by_title("Scan now").click()
+    await expect(card.get_by_text("Done")).to_be_visible(timeout=60_000)
+
+    # What the model was sent, and what the session shows the operator.
+    assert "Overall goal: Find roles that allow remote work" in anthropic_api.last_request["system"]
+    await tab(page, "Sessions").click()
+    session = page.locator("div.rounded-xl", has_text="Fixture Board").first
+    await session.click()
+    await expect(session.locator("pre")).to_contain_text("Overall goal: Find roles that allow remote work")
+
+
 async def test_secrets_are_write_only_in_the_ui(page, live_site, db):
     await unlock(page, live_site)
     await tab(page, "Secrets").click()
-    await page.fill("#s-name", "APIFY_TOKEN")
+    # Only names the app reads are offered.
+    await expect(page.locator("#s-name option")).to_have_text(["APIFY_TOKEN"])
+    await page.select_option("#s-name", "APIFY_TOKEN")
     await page.fill("#s-value", "apify_api_VALUE_THAT_MUST_NOT_REAPPEAR")
     await page.get_by_role("button", name="Save").click()
 

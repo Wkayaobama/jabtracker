@@ -248,6 +248,10 @@ function AgentPromptCard() {
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
               />
+              <p className="text-xs text-muted-foreground">
+                Added to the prompt of every scan, for every source. A source’s own goal
+                (below) is added after it.
+              </p>
             </div>
 
             {/* Domain Focus Tags */}
