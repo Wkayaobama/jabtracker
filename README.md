@@ -42,6 +42,11 @@ The app starts on:
 
 Open the frontend and paste the `API_TOKEN` when asked.
 
+`docker compose ps` shows when the stack is ready: `mongo` and `backend`
+report `healthy` (the backend's check is `GET /api/ready`, which answers `200`
+only while it can reach MongoDB), and the frontend starts once the backend is
+healthy.
+
 The frontend hot-reloads on file changes. The backend reloads on Python file changes.
 
 ### Stopping the app
@@ -117,8 +122,11 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 │   │   ├── analytics.py        # Telemetry
 │   │   ├── scheduler.py        # Cron loop for scheduled scrapes
 │   │   └── routes/             # jobs, targets, sessions, scraper, documents, monitor, agent_config
+│   ├── tests/                  # pytest suite (needs a MongoDB, see below)
 │   ├── Dockerfile
-│   └── requirements.txt        # fastapi, uvicorn, motor, pydantic-settings, anthropic, httpx
+│   ├── requirements.in         # direct dependencies — edit this one
+│   ├── requirements.txt        # generated lock: every package pinned with hashes
+│   └── requirements-dev.txt    # generated lock: runtime + test tooling
 ├── frontend/
 │   ├── src/
 │   │   ├── main.tsx            # React entrypoint
@@ -150,11 +158,27 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 
 ## Customizing
 
-Edit any file freely. The frontend hot-reloads; the backend auto-reloads on Python file changes. Backend dependency changes (new entries in `requirements.txt`) require:
+Edit any file freely. The frontend hot-reloads; the backend auto-reloads on Python file changes (`docker-compose.yml` starts it with `--reload`; the image on its own does not).
+
+Backend dependencies are locked. `backend/requirements.in` lists the direct dependencies; `requirements.txt` and `requirements-dev.txt` are generated from it with every transitive package pinned and hashed, and the image installs with `pip install --require-hashes`, so a build can never pick up a version nobody tested. To add or change a dependency, edit `requirements.in`, regenerate both locks (the exact [uv](https://docs.astral.sh/uv/) commands are at the top of that file), then:
 
 ```bash
 docker compose up --build backend
 ```
+
+### Running the backend tests
+
+The suite runs against a real MongoDB and Python 3.12 (what the image uses):
+
+```bash
+docker run --rm -d -p 127.0.0.1:27017:27017 mongo:7
+cd backend
+python3.12 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements-dev.txt
+.venv/bin/pytest
+```
+
+Set `TEST_MONGO_URL` to use a different MongoDB. Each test creates and drops its own database.
 
 Frontend dependency changes (new entries in `package.json`):
 

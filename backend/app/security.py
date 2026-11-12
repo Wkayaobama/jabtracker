@@ -21,13 +21,13 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.config import MIN_API_TOKEN_LENGTH
 
-# Paths reachable without a token. Keep this list short: the liveness probe
-# (which exposes no data) and the API reference.
+# Paths reachable without a token. Keep this list short: liveness/readiness
+# probes (which expose no data) and the API reference.
 PUBLIC_PATHS = frozenset(
     {
         "/api/health",
+        "/api/ready",
         "/api/docs",
-        "/api/docs/oauth2-redirect",
         "/api/redoc",
         "/api/openapi.json",
     }

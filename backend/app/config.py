@@ -37,9 +37,12 @@ def _parse_origins(raw: str) -> list[str]:
 
 class Settings(BaseSettings):
     project_name: str = "jabtracker"
+    log_level: str = "INFO"
 
     mongo_url: str = "mongodb://mongo:27017"
     mongo_db: str = "jabtracker"
+    # How long startup waits for MongoDB to answer before failing.
+    mongo_startup_timeout_seconds: float = 60.0
 
     # Shared secret every API request must present as
     # ``Authorization: Bearer <token>``. Generate once with:

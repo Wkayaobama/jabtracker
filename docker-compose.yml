@@ -12,7 +12,8 @@ services:
     environment:
       - CHOKIDAR_USEPOLLING=true
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -27,6 +28,9 @@ services:
       - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./backend/app:/app/app
+    # Development convenience: restart on source changes. The image itself
+    # runs without --reload.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     environment:
       - PROJECT_NAME=${PROJECT_ID:-jabtracker}
       - MONGO_URL=mongodb://mongo:27017
@@ -38,7 +42,8 @@ services:
       - APIFY_TOKEN=${APIFY_TOKEN:-}
       - VAULT_SEED=${VAULT_SEED:-}
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -53,6 +58,12 @@ services:
     # be reachable from the backend over the compose network.
     volumes:
       - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
     deploy:
       resources:
         limits:

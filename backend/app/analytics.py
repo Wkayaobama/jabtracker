@@ -54,14 +54,19 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
+_UNTRACKED_PATHS = frozenset(
+    {
+        # Probes: polled by Docker every few seconds, not user traffic.
+        "/api/health", "/api/ready",
+        "/api/docs", "/api/redoc", "/api/openapi.json", "/favicon.ico",
+    }
+)
+
+
 def _is_internal_path(path: str) -> bool:
-    """Don't record requests to builder-internal endpoints — they're
-    not user traffic. /api/__app_errors, /api/__analytics, /docs, etc."""
-    if path.startswith("/api/__"):
-        return True
-    if path in {"/docs", "/redoc", "/openapi.json", "/favicon.ico"}:
-        return True
-    return False
+    """Don't record requests to builder-internal endpoints, probes or the
+    API reference — they're not user traffic."""
+    return path.startswith("/api/__") or path in _UNTRACKED_PATHS
 
 
 class _AnalyticsMiddleware(BaseHTTPMiddleware):
@@ -91,7 +96,7 @@ class _AnalyticsMiddleware(BaseHTTPMiddleware):
         return response
 
 
-async def _ensure_capped(db) -> None:
+async def ensure_capped(db) -> None:
     """Create the `__analytics` collection as capped if it doesn't exist
     yet. Idempotent. If a regular collection already exists (e.g. created
     via insert before install ran) we leave it as-is."""
@@ -119,7 +124,7 @@ def install(app: FastAPI) -> None:
               by_day: [{day, pageviews, visitors}, ...] }
         """
         db = app.state.db
-        await _ensure_capped(db)
+        await ensure_capped(db)
         days = max(1, min(90, int(days)))
         since = datetime.now(timezone.utc) - timedelta(days=days)
 

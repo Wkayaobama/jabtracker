@@ -1,0 +1,8 @@
+# Test tooling on top of the runtime dependencies. Regenerate the lock with
+# the command in requirements.in; the -c line keeps every shared package on
+# exactly the version the runtime lock uses.
+-r requirements.in
+-c requirements.txt
+
+pytest==9.2.0
+pytest-asyncio==1.4.1

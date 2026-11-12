@@ -8,8 +8,6 @@ import re
 
 import pytest
 from bson import ObjectId
-from fastapi.routing import APIRoute
-from starlette.routing import Route
 
 from app import vault
 from app.security import PUBLIC_PATHS, tokens_match
@@ -24,14 +22,21 @@ def _concrete(path: str) -> str:
 
 
 def _all_endpoints(app) -> list[tuple[str, str]]:
-    endpoints = []
+    """Every operation the app serves, as (METHOD, concrete path).
+
+    Taken from the OpenAPI document — the public description of the API
+    surface — plus the top-level routes FastAPI adds for the docs themselves.
+    (The route table's internal shape varies between FastAPI versions.)
+    """
+    endpoints = set()
+    for path, operations in app.openapi()["paths"].items():
+        for method in operations:
+            endpoints.add((method.upper(), _concrete(path)))
     for route in app.routes:
-        if isinstance(route, (APIRoute, Route)):
-            for method in sorted(route.methods or []):
-                if method in ("HEAD", "OPTIONS"):
-                    continue
-                endpoints.append((method, _concrete(route.path)))
-    return endpoints
+        if getattr(route, "path", None) and getattr(route, "methods", None):
+            for method in route.methods - {"HEAD", "OPTIONS"}:
+                endpoints.add((method, _concrete(route.path)))
+    return sorted(endpoints)
 
 
 # ---------------------------------------------------------------------------
@@ -58,22 +63,56 @@ async def test_every_route_requires_a_token(app, client):
     assert not failures, "reachable without a token:\n" + "\n".join(failures)
 
 
-async def test_unknown_paths_are_denied_before_routing(client):
-    """A 404 would confirm which paths exist; anonymous callers get 401."""
-    response = await client.get("/api/definitely-not-a-route")
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/definitely-not-a-route",
+        "/",
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/api/health/",          # not the exact public path
+        "/api/health/../secrets",
+        "/API/HEALTH",
+        "//api/health",
+        "/api/docs/anything",
+    ],
+)
+async def test_unknown_paths_are_denied_before_routing(client, path):
+    """Anything that is not exactly a public path needs the token — a 404
+    would tell an anonymous caller which paths exist."""
+    response = await client.get(path)
     assert response.status_code == 401
     assert response.headers["www-authenticate"].startswith("Bearer")
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["evil.example/api/health?", "testserver/api/health#", "a/../api/health", "/api/health"],
+)
+async def test_host_header_cannot_spoof_a_public_path(client, host):
+    """The check uses the routed path, not a URL rebuilt from the Host header
+    (the pattern behind Starlette's CVE-2026-48710 bypass)."""
+    response = await client.get("/api/secrets", headers={"Host": host})
+    assert response.status_code == 401
 
 
 async def test_only_the_documented_paths_are_public(app, client):
     assert PUBLIC_PATHS == {
         "/api/health",
+        "/api/ready",
         "/api/docs",
-        "/api/docs/oauth2-redirect",
         "/api/redoc",
         "/api/openapi.json",
     }
-    assert (await client.get("/api/health")).status_code == 200
+    # Each public path is a real route; none is a stale entry.
+    for path in PUBLIC_PATHS:
+        assert (await client.get(path)).status_code == 200, path
+    # The probes expose no configuration or data.
+    assert set((await client.get("/api/health")).json()) == {"status", "project"}
+    assert (await client.get("/api/ready")).json() == {
+        "status": "ready",
+        "checks": {"mongo": "ok"},
+    }
     # The health probe exposes no configuration or data.
     assert set((await client.get("/api/health")).json()) == {"status", "project"}
 
