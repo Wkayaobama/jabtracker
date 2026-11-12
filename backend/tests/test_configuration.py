@@ -380,6 +380,48 @@ async def test_the_model_setting_is_the_model_requested(scrape, make_target, use
     assert anthropic_api.last_request["model"] == "claude-some-other-model"
 
 
+async def test_apify_run_settings_are_what_the_actor_run_is_started_with(
+    scrape, make_target, use_gateway, anthropic_api, app_settings
+):
+    app_settings.apify_run_timeout_secs = 120
+    app_settings.apify_memory_mbytes = 1024
+    gateway = use_gateway(FakeGateway(items=[ok_page(URL, CAREERS_TEXT)]))
+
+    await scrape(await make_target(URL))
+
+    assert gateway.started[0]["timeout_secs"] == 120 and gateway.started[0]["memory_mbytes"] == 1024
+    assert gateway.waits == [120 + 60]          # and how long the backend waits for it
+
+
+def test_log_level_is_the_level_the_app_logs_at(app_settings):
+    from app.main import configure_logging
+
+    app_logger = logging.getLogger("app")
+    before = app_logger.level
+    try:
+        app_settings.log_level = "debug"
+        configure_logging()
+        assert app_logger.level == logging.DEBUG
+        app_settings.log_level = "WARNING"
+        configure_logging()
+        assert app_logger.level == logging.WARNING and not app_logger.isEnabledFor(logging.INFO)
+    finally:
+        app_logger.setLevel(before)
+
+
+async def test_project_name_is_the_api_title(app_settings):
+    from httpx import ASGITransport, AsyncClient
+
+    from app.main import create_app
+
+    app_settings.project_name = "my-tracker"
+    application = create_app()
+    assert application.title == "my-tracker"
+    async with AsyncClient(transport=ASGITransport(app=application), base_url="http://test") as http:
+        assert (await http.get("/api/health")).json() == {"status": "ok", "project": "my-tracker"}
+        assert (await http.get("/api/openapi.json")).json()["info"]["title"] == "my-tracker"
+
+
 # ---------------------------------------------------------------------------
 # Controls that did nothing are gone
 # ---------------------------------------------------------------------------
