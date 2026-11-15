@@ -82,9 +82,9 @@ Haiku read `[L2]` as the number of *Manager, Support Engineering*. Every posting
 one: 43 of 50 GitLab postings carried a link whose text names a different posting, six more a
 link to a neighbour with the same title, and the first one the site logo's link. Two
 independent readings made the identical mistake. Nothing downstream could object — every
-stored link was a real posting link of that page. On Lever an "Apply" button with the same
-number stands above each title, so each row happened to be bracketed by its number, and it
-read correctly.
+stored link was a real link of that page. On Lever an "Apply" button with the same number
+stands above each title, so each row happened to be bracketed by its number, and it read
+correctly.
 
 **Why the first fix was not enough.** With the number only on the title's line
 (`Director, Support (Bengaluru) [L2]`), links came out right on all three boards. But nothing
@@ -137,10 +137,10 @@ In the layout the page function writes now:
 **Stability.** Eight board readings were repeated independently. Seven stored exactly the
 same records. In the eighth (Palantir, current layout) the two readings agreed on every
 posting, link and row but worded one location differently — the page says
-`SINGAPORE, SINGAPORE`; one reading wrote "Singapore, Singapore", the other "Singapore". The
-store ignores differences of case and punctuation, not of words, so three postings got a
-location change logged that never happened. Across everything read twice that is 3 change
-records in 853 postings (0.35%).
+`SINGAPORE, SINGAPORE`; one reading kept that, the other wrote "Singapore". The store ignores
+differences of case and punctuation, not of words, so three postings got a location change
+logged that never happened. Across everything read twice that is 3 change records in 853
+postings (0.35%).
 
 ## Efficiency
 

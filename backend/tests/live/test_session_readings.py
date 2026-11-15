@@ -93,13 +93,13 @@ CASES = [
 ]
 
 # Found by reading the same page twice: the two readings agree on every
-# posting, link and row, but word one location differently ("SINGAPORE,
-# SINGAPORE" on the page; "Singapore, Singapore" in one reading, "Singapore"
-# in the other). The store ignores differences of case and punctuation, not
-# of words, so three postings get a change record though the page is the same.
+# posting, link and row, but word one location differently (the page says
+# "SINGAPORE, SINGAPORE"; one reading kept that, the other wrote "Singapore").
+# The store ignores differences of case and punctuation, not of words, so
+# three postings get a change record though the page is the same.
 SAME_PLACE_WORDED_DIFFERENTLY = pytest.mark.xfail(
     strict=True,
-    reason="two readings of an unchanged page word one location differently ('Singapore, Singapore' / "
+    reason="two readings of an unchanged page word one location differently ('SINGAPORE, SINGAPORE' / "
            "'Singapore'): 3 of 302 postings get a location change logged that never happened",
 )
 READ_TWICE = [
