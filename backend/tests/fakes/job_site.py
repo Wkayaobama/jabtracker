@@ -103,6 +103,14 @@ def full_description(job: Job) -> str:
     )
 
 
+# A board whose backend is broken: it renders template and placeholder text
+# where the postings should be. Every structural check still passes.
+PLACEHOLDER_JOBS: tuple[Job, ...] = (
+    Job("9001", "undefined", "null", "{{location}}", "NaN", "1970-01-01", "Lorem ipsum dolor sit amet.", ("TODO",), "Other"),
+    Job("9002", "Lorem ipsum dolor", "TODO", "test", "$0", "1970-01-01", "Lorem ipsum dolor sit amet.", ("test",), "Other"),
+    Job("9003", "{{job.title}}", "{{company}}", "undefined", "undefined", "1970-01-01", "undefined", ("undefined",), "Other"),
+)
+
 DECOY_HIDDEN = "Hidden Decoy Engineer"
 DECOY_SCRIPT = "Script Decoy Engineer"
 
@@ -239,6 +247,11 @@ class JobBoard:
         if path == "/moved":
             # A posting whose address redirects to its final one.
             return 302, "/jobs/2001"
+        if path == "/placeholder":
+            cards = "".join(_card(job) for job in PLACEHOLDER_JOBS)
+            return 200, _page("Careers", f"<h1>Open positions</h1>{cards}")
+        if path == "/server-error":
+            return 500, _page("Error", "<h1>Internal server error</h1>")
         if path == "/no-openings":
             return 200, _page("Careers", "<h1>Open positions</h1><p>No openings right now.</p>")
         if path == "/blank":

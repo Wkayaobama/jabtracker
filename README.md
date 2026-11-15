@@ -496,6 +496,29 @@ The tests marked `ui` drive the production build of the frontend in a browser ag
 
 No test calls Apify or Anthropic. The scraping tests run the real Apify and Anthropic SDKs against local stand-ins (`backend/tests/fakes/`), and the tests marked `browser` execute the Web Scraper page function (`backend/app/scraping/page_function.js`) in a real Chromium against a fixture job board. `pytest -m "not browser"` skips those if you have no browser installed.
 
+### Live run with real Claude (optional)
+
+The tests in `backend/tests/live/` run the app against the **real Claude API** — on the
+cheapest model, with local Chromium doing the fetching, so no Apify token is involved. One
+rule runs through them: assertions decide pass or fail; Claude never fails a test. Where it
+reviews a page, anything it does not clear goes on a list for a person to look at.
+
+```bash
+cd backend
+JABTRACKER_ANTHROPIC_API_KEY=<your key> .venv/bin/python -m pytest tests/live
+```
+
+- Without a key, the tests that need Claude are skipped and say so; the rest — real job
+  boards checked by the browser alone — still run. (`ANTHROPIC_API_KEY` is read too.)
+- A run costs a few cents at the cheapest model's list price and stops itself after 250
+  calls or $2. `LIVE_CLAUDE_MODEL` selects another model.
+- Each run writes `backend/tests/live/runs/<time>/report.md`: results, every Claude call
+  with its tokens and cost, the review list, and for each review exactly what Claude was
+  shown plus a screenshot.
+- Real boards are replayed from `backend/tests/live/captures/` (fetched earlier by the same
+  browser and page function). Refresh them, on a machine that can reach the boards, with
+  `python -m tests.live.capture_boards tests/live/captures`.
+
 Frontend dependencies are locked too: the image installs with `npm ci` from `package-lock.json`. After changing `package.json`, run `npm install` in `frontend/` to update the lockfile, commit both, then:
 
 ```bash

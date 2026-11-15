@@ -72,6 +72,7 @@ def test_commands_in_the_readme_are_ones_this_repository_supports():
         "cp .env.example .env", "python3 -c ", "openssl rand", "docker compose ", "docker run ",
         "python3 backend/scripts/check_real_scrape.py ", "scripts/backup.sh", "scripts/restore.sh ",
         "curl ", "cd backend", "python3.12 -m venv", ".venv/bin/",
+        "JABTRACKER_ANTHROPIC_API_KEY=<your key> .venv/bin/python -m pytest tests/live",
     )
     unknown = [command for command in commands if not command.startswith(known_prefixes)]
     assert unknown == []
