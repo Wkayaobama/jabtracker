@@ -12,6 +12,23 @@ the assistant session's own model access (one independent agent per request,
 reading the request file and writing its answer), not through the Messages
 API. So: the reading is real; the API mechanics around it are not covered.
 
+Each real board is read in three layouts of the same captured page:
+
+* as the page function writes the page now — a link's number at the end of
+  the first line of the link's text and, where the text has more lines,
+  again behind the link, closing the row (``ashby-linear`` …);
+* as the board was captured, with the number only behind the whole link
+  (``ashby-linear-number-after-row`` …). On boards where a whole row is one
+  link that put the number on a line of its own above the next title, and
+  the model took it for the next posting's number;
+* with the number only on the first line (``…-number-on-first-line-only``),
+  the first version of the fix. Links came out right everywhere, but on the
+  long Lever board nothing marked where a row ended any more, and locations
+  slipped to the neighbouring row.
+
+The readings of the two layouts the page function does not write are kept
+as the record of what each did, and as the reason for the rule.
+
 Record again after a prompt change:
     LIVE_READINGS_COLLECT=1 pytest tests/live/test_session_readings.py
 then have the model answer each ``*.request.txt`` in the reading set.
@@ -22,14 +39,15 @@ import re
 from collections import Counter
 
 import pytest
+from bson import ObjectId
 
 from app.scraping.apify_gateway import build_actor_input
 from tests.fakes.gateway import FakeGateway
 from tests.fakes.job_site import JOBS, PLACEHOLDER_JOBS
 from tests.helpers import plan
 from tests.live import models
-from tests.live.conftest import load_capture
-from tests.live.measure import links_of, markers_on_title_lines, norm, score
+from tests.live.conftest import NUMBERS_AFTER_LINK, load_capture
+from tests.live.measure import answer_anatomy, links_of, norm, number_first_lines, score, title_check
 from tests.live.readings import READINGS_DIR, Recorder, Replayer, has_reading, load_index
 
 READING_SET = READINGS_DIR / "haiku-session-2026-11-15"
@@ -37,26 +55,62 @@ COLLECT = os.environ.get("LIVE_READINGS_COLLECT") == "1"
 
 REAL_BOARDS = ["ashby-linear", "greenhouse-gitlab", "lever-palantir"]
 FIXTURES = {"fixture-careers": "/careers", "fixture-placeholder": "/placeholder"}
-# The same captured pages with each posting link's number moved onto its
-# title's line — the position the page function should write it in.
-TITLE_LINE = "-title-line"
-VARIANTS = [f"{name}{TITLE_LINE}" for name in ("ashby-linear", "greenhouse-gitlab")]
-# Found by these readings: on boards where a whole row is one link (Greenhouse,
-# Ashby), the page function writes the link's number on a line of its own
-# after the row, and the model takes it for the number of the *next* posting.
-# Most postings then carry their neighbour's link. Kept as expected failures
-# until the page function writes the number on the title's line.
+# The same boards exactly as captured, when a link's number stood only behind the whole link.
+AS_CAPTURED = "-number-after-row"
+# ... and with the number only on the link's first line, nothing behind the link.
+FIRST_LINE_ONLY = "-number-on-first-line-only"
+OTHER_LAYOUTS = (AS_CAPTURED, FIRST_LINE_ONLY)
+# Found by these readings: where a whole row is one link (Greenhouse, Ashby),
+# a number behind the link stands on a line of its own after the row, and the
+# model takes it for the number of the *next* posting. Nearly every posting
+# then carries its neighbour's link. Fixed in the page function; these two
+# cases stay as expected failures so the record of what the old layout did is kept.
 NUMBER_READ_AS_THE_NEXT_POSTINGS = pytest.mark.xfail(
     strict=True,
-    reason="link numbers written after a whole-row link are read as belonging to the next posting: "
-           "most postings are stored with their neighbour's link",
+    reason="link numbers written only after a whole-row link are read as belonging to the next posting: "
+           "postings are stored with their neighbour's link (a layout the page function no longer writes)",
+)
+# Found by reading the first version of the fix: with the number only on the
+# title's line, nothing closes a row. Where a piece of a long page starts in
+# the middle of a row, the model pairs the leftover line with the next title
+# and stays one row off for the rest of the piece.
+NOTHING_CLOSES_THE_ROW = pytest.mark.xfail(
+    strict=True,
+    reason="with link numbers only on title lines nothing marks where a row ends: on a long board read in "
+           "pieces, locations are taken from the neighbouring row (a layout the page function does not write)",
 )
 CASES = [
-    pytest.param("ashby-linear", marks=NUMBER_READ_AS_THE_NEXT_POSTINGS),
-    pytest.param("greenhouse-gitlab", marks=NUMBER_READ_AS_THE_NEXT_POSTINGS),
-    "lever-palantir",
+    *REAL_BOARDS,
+    pytest.param(f"ashby-linear{AS_CAPTURED}", marks=NUMBER_READ_AS_THE_NEXT_POSTINGS),
+    pytest.param(f"greenhouse-gitlab{AS_CAPTURED}", marks=NUMBER_READ_AS_THE_NEXT_POSTINGS),
+    # On Lever an "Apply" button with the same number stands above each title,
+    # so the row was bracketed by its number and read correctly even then.
+    f"lever-palantir{AS_CAPTURED}",
+    f"ashby-linear{FIRST_LINE_ONLY}",
+    f"greenhouse-gitlab{FIRST_LINE_ONLY}",
+    pytest.param(f"lever-palantir{FIRST_LINE_ONLY}", marks=NOTHING_CLOSES_THE_ROW),
     *FIXTURES,
-    *VARIANTS,
+]
+
+# Found by reading the same page twice: the two readings agree on every
+# posting, link and row, but word one location differently ("SINGAPORE,
+# SINGAPORE" on the page; "Singapore, Singapore" in one reading, "Singapore"
+# in the other). The store ignores differences of case and punctuation, not
+# of words, so three postings get a change record though the page is the same.
+SAME_PLACE_WORDED_DIFFERENTLY = pytest.mark.xfail(
+    strict=True,
+    reason="two readings of an unchanged page word one location differently ('Singapore, Singapore' / "
+           "'Singapore'): 3 of 302 postings get a location change logged that never happened",
+)
+READ_TWICE = [
+    "ashby-linear",
+    "greenhouse-gitlab",
+    pytest.param("lever-palantir", marks=SAME_PLACE_WORDED_DIFFERENTLY),
+    f"ashby-linear{AS_CAPTURED}",
+    f"greenhouse-gitlab{AS_CAPTURED}",
+    f"lever-palantir{AS_CAPTURED}",
+    f"ashby-linear{FIRST_LINE_ONLY}",
+    f"greenhouse-gitlab{FIRST_LINE_ONLY}",
 ]
 
 # Rough conversion for the cost estimate: the readings did not go through the
@@ -66,16 +120,27 @@ CHARS_PER_TOKEN = 3.5
 pytestmark = pytest.mark.browser   # the fixture cases fetch their page with local Chromium
 
 
+def board_of(case: str) -> str | None:
+    name = case
+    for suffix in OTHER_LAYOUTS:
+        name = name.removesuffix(suffix)
+    return name if name in REAL_BOARDS else None
+
+
 async def page_records(case: str, web_scraper, job_site) -> tuple[str, dict, list[dict]]:
     """(target URL, target settings, the records the fetch stage produced)."""
     if case in FIXTURES:
         url = job_site.url(FIXTURES[case])
         result = await web_scraper.crawl(build_actor_input(plan(url)))
         return url, {}, result.items
-    capture = load_capture(case.removesuffix(TITLE_LINE))
+    capture = load_capture(board_of(case))
     records = capture.records
-    if case.endswith(TITLE_LINE):
-        records = markers_on_title_lines(capture.pages, capture.truth)
+    if case.endswith(OTHER_LAYOUTS):
+        if capture.link_numbers != NUMBERS_AFTER_LINK:
+            pytest.skip("this board was captured again since, with the numbers where the page function writes them now")
+        records = capture.captured_records
+        if case.endswith(FIRST_LINE_ONLY):
+            records = number_first_lines(records, capture.truth, closing=False)
     return capture.url, {k: v for k, v in capture.target.items() if k != "url"}, records
 
 
@@ -148,6 +213,7 @@ async def test_a_recorded_reading_goes_through_the_parser(
         return f"{sum(1 for job in stored if predicate(job))}/{len(stored)}"
 
     notes.metric("with_link", share(lambda job: job["url"]))
+    notes.metric("identified_by_the_sources_posting_id", share(lambda job: job["identity_kind"] == "id"))
     notes.metric("with_company", share(lambda job: job["company"]))
     notes.metric("with_location", share(lambda job: job["location"]))
     notes.metric("with_description", share(lambda job: job["description"]))
@@ -157,9 +223,12 @@ async def test_a_recorded_reading_goes_through_the_parser(
         1 for job in stored for name in ("title", "company", "location", "description")
         if re.search(r"\[L\d+\]", job[name] or "")
     ))
+    # What the answer itself is made of — output is most of what a reading costs.
+    for name, value in answer_anatomy(first.answers).items():
+        notes.metric(f"answer_{name}", value)
 
-    if case in REAL_BOARDS or case in VARIANTS:
-        capture = load_capture(case.removesuffix(TITLE_LINE))
+    if board_of(case):
+        capture = load_capture(board_of(case))
         result = score(stored, capture.truth)
         for name, value in result.as_metrics().items():
             notes.metric(name, value)
@@ -168,8 +237,19 @@ async def test_a_recorded_reading_goes_through_the_parser(
         located = [job for job in stored if job["url"] in truth_text and job["location"]]
         notes.metric("location_found_in_the_link_text", f"{sum(1 for job in located if norm(job['location']).casefold() in truth_text[job['url']])}/{len(located)}")
         notes.metric("postings_on_the_right_link", f"{result.titles_agree}/{result.on_page}")
+        # The strict reading of "right": the title of its own link (not of any other posting), and the
+        # location from the same row — neighbouring postings often share a title.
+        notes.metric("title_and_location_from_its_own_row", f"{result.own_row}/{result.on_page}")
+        notes.attach("stored.json", json.dumps(
+            [{"title": job["title"], "location": job["location"], "url": job["url"]} for job in stored],
+            indent=1, ensure_ascii=False,
+        ))
+        # What a check without a model would have seen: is each title in the text of its own link?
+        for name, value in title_check(stored, capture.truth).items():
+            notes.metric(f"title_check_{name}", value)
         assert result.coverage >= 0.9 and result.precision >= 0.9, result.as_metrics()
         right_link = result.titles_agree == result.on_page
+        own_row = result.own_row == result.on_page
     elif case == "fixture-careers":
         by_url = {job["url"]: job for job in stored}
         exact = {name: 0 for name in ("title", "company", "location", "salary_range", "posted_at")}
@@ -190,22 +270,53 @@ async def test_a_recorded_reading_goes_through_the_parser(
         notes.metric("stored_titles", [job["title"] for job in stored])
         assert stored == [], "this reading returned no postings for the placeholder board"
 
-    # ---- a second, independent reading of the same page ---------------------------
-    if has_reading(READING_SET, index, case, 2):
-        anthropic_api.reader = Replayer(READING_SET, index, reading=2)
-        await scrape(target_id)
-        again = await db.agent_sessions.find_one({"target_id": target_id}, sort=[("_id", -1)])
-        assert again["status"] in ("completed", "partial"), again.get("error")
-        notes.metric("second_reading_new", again["new_jobs"])
-        notes.metric("second_reading_changed", again["jobs_updated"])
-        notes.metric("second_reading_missed", again["jobs_missed"])
-        notes.metric("second_reading_changes", [
-            f"{change['title']}: {change['field']} {change['old']!r} → {change['new']!r}"
-            for change in again.get("job_changes", [])[:12]
-        ])
-        # Two independent readings of one page must not differ in what gets stored.
-        assert (again["new_jobs"], again["jobs_updated"]) == (0, 0)
-
     # ---- the verdict that matters most: is each posting on its own link? ------------
-    if case in REAL_BOARDS or case in VARIANTS:
+    if board_of(case):
         assert right_link, f"only {result.titles_agree} of {result.on_page} postings carry their own link"
+        assert own_row, f"only {result.own_row} of {result.on_page} postings have title and location from their own row"
+
+
+@pytest.mark.parametrize("case", READ_TWICE)
+async def test_a_second_independent_reading_changes_nothing(
+    case, db, scrape, make_target, use_gateway, anthropic_api, web_scraper, job_site, notes
+):
+    """The same page read a second time, independently, must leave the stored records as they are: nothing new, nothing changed."""
+    url, fields, records = await page_records(case, web_scraper, job_site)
+    index = load_index(READING_SET)
+    if not (has_reading(READING_SET, index, case, 1) and has_reading(READING_SET, index, case, 2)):
+        pytest.skip(f"{case} has not been read twice in {READING_SET.name}")
+    use_gateway(FakeGateway(items=records))
+
+    # The second reading on its own first, scored like the first one: is it as right (or as wrong)?
+    if board_of(case):
+        alone_id = await make_target(url, name=f"{case}, second reading alone", **fields)
+        anthropic_api.reader = Replayer(READING_SET, index, reading=2)
+        await scrape(alone_id)
+        alone = score(await db.job_postings.find({"target_id": alone_id}).to_list(None), load_capture(board_of(case)).truth)
+        notes.metric("second_reading_alone_on_its_own_link", f"{alone.titles_agree}/{alone.on_page}")
+        notes.metric("second_reading_alone_title_and_location_from_its_own_row", f"{alone.own_row}/{alone.on_page}")
+        # A board is one target: clear it away before the two readings are stored one after the other.
+        await db.job_postings.delete_many({"target_id": alone_id})
+        await db.agent_sessions.delete_many({"target_id": alone_id})
+        await db.scrape_targets.delete_one({"_id": ObjectId(alone_id)})
+
+    target_id = await make_target(url, name=case, **fields)
+
+    sessions = []
+    for reading in (1, 2):
+        anthropic_api.reader = Replayer(READING_SET, index, reading=reading)
+        await scrape(target_id)
+        session = await db.agent_sessions.find_one({"target_id": target_id}, sort=[("_id", -1)])
+        assert session["status"] in ("completed", "partial"), session.get("error")
+        sessions.append(session)
+    first, again = sessions
+
+    notes.metric("stored_by_the_first_reading", first["new_jobs"])
+    notes.metric("second_reading_new", again["new_jobs"])
+    notes.metric("second_reading_changed", again["jobs_updated"])
+    notes.metric("second_reading_missed", again["jobs_missed"])
+    notes.metric("second_reading_changes", [
+        f"{change['title']}: {change['field']} {change['old']!r} → {change['new']!r}"
+        for change in again.get("job_changes", [])[:12]
+    ])
+    assert (again["new_jobs"], again["jobs_updated"], again["jobs_missed"]) == (0, 0, 0)

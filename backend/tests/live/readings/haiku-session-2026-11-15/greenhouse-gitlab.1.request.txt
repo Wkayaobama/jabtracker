@@ -107,42 +107,42 @@ Job
 
 
 
-Director, Support (Bengaluru)
+Director, Support (Bengaluru) [L2]
 
 Bangalore, India
 
 [L2]
 
 
-Manager, Support Engineering (AMER)
+Manager, Support Engineering (AMER) [L3]
 
 Remote, Canada; Remote, United States
 
 [L3]
 
 
-Senior Assigned Support Engineer (AMER)
+Senior Assigned Support Engineer (AMER) [L4]
 
 Remote, Canada; Remote, United States
 
 [L4]
 
 
-Senior Support Engineer
+Senior Support Engineer [L5]
 
 Bangalore, India
 
 [L5]
 
 
-Senior Support Engineer
+Senior Support Engineer [L6]
 
 Remote, South Korea
 
 [L6]
 
 
-Staff Data Analyst
+Staff Data Analyst [L7]
 
 Bangalore, India
 
@@ -157,35 +157,35 @@ Job
 
 
 
-Incident & Escalation Lead- Enterprise Customers
+Incident & Escalation Lead- Enterprise Customers [L8]
 
 Remote, Canada; Remote, United States
 
 [L8]
 
 
-Incident & Escalation Lead- Enterprise Customers
+Incident & Escalation Lead- Enterprise Customers [L9]
 
 Remote, United Kingdom
 
 [L9]
 
 
-Manager, Assigned Support Engineering (EMEA)
+Manager, Assigned Support Engineering (EMEA) [L10]
 
 Remote, United Kingdom
 
 [L10]
 
 
-Senior Assigned Support Engineer-(Designated / Premier Support)
+Senior Assigned Support Engineer-(Designated / Premier Support) [L11]
 
 Bangalore, India
 
 [L11]
 
 
-Senior Assigned Support Engineer (EMEA)
+Senior Assigned Support Engineer (EMEA) [L12]
 
 Remote, United Kingdom
 
@@ -200,35 +200,35 @@ Job
 
 
 
-Data Scientist, Enterprise Analytics
+Data Scientist, Enterprise Analytics [L13]
 
 Remote, Canada; Remote, United States
 
 [L13]
 
 
-Director, Analytics Engineering
+Director, Analytics Engineering [L14]
 
 Remote, Canada; Remote, United States
 
 [L14]
 
 
-Director, Data Science
+Director, Data Science [L15]
 
 Remote, Canada; Remote, United States
 
 [L15]
 
 
-Intermediate Data Engineer
+Intermediate Data Engineer [L16]
 
 Bangalore, India
 
 [L16]
 
 
-Senior Manager, Data Science
+Senior Manager, Data Science [L17]
 
 Remote, Canada; Remote, United States
 
@@ -243,21 +243,21 @@ Job
 
 
 
-Senior Product Manager, CRM & GTM Systems
+Senior Product Manager, CRM & GTM Systems [L18]
 
 Remote, United States
 
 [L18]
 
 
-Senior Release Engineer
+Senior Release Engineer [L19]
 
 Bangalore, India
 
 [L19]
 
 
-Staff Product Manager, RevOps & Finance Systems
+Staff Product Manager, RevOps & Finance Systems [L20]
 
 Remote, US
 
@@ -269,21 +269,21 @@ Job
 
 
 
-Intermediate Backend Engineer, India
+Intermediate Backend Engineer, India [L21]
 
 Bangalore, India
 
 [L21]
 
 
-Senior Backend Engineer, India
+Senior Backend Engineer, India [L22]
 
 Bangalore, India
 
 [L22]
 
 
-Staff Backend Engineer, India
+Staff Backend Engineer, India [L23]
 
 Bangalore, India
 
@@ -298,28 +298,28 @@ Job
 
 
 
-Backend Engineer (Python),AI Engineering: Agent Foundations
+Backend Engineer (Python),AI Engineering: Agent Foundations [L24]
 
 Remote, Canada; Remote, Poland; Remote, United Kingdom
 
 [L24]
 
 
-Fullstack Engineer (TypeScript), AI Engineering: Duo Client SDK
+Fullstack Engineer (TypeScript), AI Engineering: Duo Client SDK [L25]
 
 Remote, Canada
 
 [L25]
 
 
-Principal Engineer, Duo Agent Platform
+Principal Engineer, Duo Agent Platform [L26]
 
 Remote, Canada; Remote, Poland; Remote, United Kingdom; Remote, United States
 
 [L26]
 
 
-Senior Backend Engineer, AI Engineering: Chat
+Senior Backend Engineer, AI Engineering: Chat [L27]
 
 Remote, United Kingdom
 
@@ -334,21 +334,21 @@ Job
 
 
 
-Engineering Manager, Architecture Engineering: Async
+Engineering Manager, Architecture Engineering: Async [L28]
 
 Remote, Poland; Remote, United Kingdom
 
 [L28]
 
 
-Staff Backend Engineer, Architecture Engineering: Nonlinear Productivity
+Staff Backend Engineer, Architecture Engineering: Nonlinear Productivity [L29]
 
 Remote, Canada; Remote, United States
 
 [L29]
 
 
-Staff Software Engineer - NLP
+Staff Software Engineer - NLP [L30]
 
 Bangalore, India
 
@@ -363,35 +363,35 @@ Job
 
 
 
-Backend Engineer, GitLab Orbit
+Backend Engineer, GitLab Orbit [L31]
 
 Remote, Canada; Remote, United States
 
 [L31]
 
 
-Director of Engineering, Database Excellence
+Director of Engineering, Database Excellence [L32]
 
 Remote, Canada; Remote, United States
 
 [L32]
 
 
-Staff Backend Engineer, Database Automation (Go)
+Staff Backend Engineer, Database Automation (Go) [L33]
 
 Remote, Canada; Remote, United States
 
 [L33]
 
 
-Staff Fullstack Engineer, Data Products (Golang / Node)
+Staff Fullstack Engineer, Data Products (Golang / Node) [L34]
 
 Remote, Canada; Remote, United States
 
 [L34]
 
 
-Staff Site Reliability Engineer - Monitoring and Anomaly Detection (Monetization)
+Staff Site Reliability Engineer - Monitoring and Anomaly Detection (Monetization) [L35]
 
 Bangalore, India
 
@@ -406,7 +406,7 @@ Job
 
 
 
-Migration Engineer - GitLab Dedicated
+Migration Engineer - GitLab Dedicated [L36]
 
 Remote, United States
 
@@ -421,63 +421,63 @@ Job
 
 
 
-Backend Engineer (Ruby), Plan: Spec-Driven Development
+Backend Engineer (Ruby), Plan: Spec-Driven Development [L37]
 
 Remote, United Kingdom
 
 [L37]
 
 
-Backend Engineer (Ruby), Plan: Spec-Driven Development
+Backend Engineer (Ruby), Plan: Spec-Driven Development [L38]
 
 Remote, Poland
 
 [L38]
 
 
-Backend Engineer, Source Code: Repository Services (Ruby)
+Backend Engineer, Source Code: Repository Services (Ruby) [L39]
 
 Remote, United Kingdom
 
 [L39]
 
 
-Backend Engineer, Source Code: Repository Services (Ruby)
+Backend Engineer, Source Code: Repository Services (Ruby) [L40]
 
 Remote, Canada
 
 [L40]
 
 
-Distinguished Engineer, Core DevOps
+Distinguished Engineer, Core DevOps [L41]
 
 Remote, Canada; Remote, United Kingdom; Remote, United States
 
 [L41]
 
 
-Intermediate Backend Engineer, Pipeline Authoring
+Intermediate Backend Engineer, Pipeline Authoring [L42]
 
 Remote, Poland
 
 [L42]
 
 
-Senior Backend Engineer, Core DevOps
+Senior Backend Engineer, Core DevOps [L43]
 
 Remote, United Kingdom
 
 [L43]
 
 
-Senior Backend Engineer, Core DevOps: Artifact Central - PST
+Senior Backend Engineer, Core DevOps: Artifact Central - PST [L44]
 
 Remote, United States
 
 [L44]
 
 
-Staff Backend Engineer, Core DevOps: CI/CD Artifact Management (PST)
+Staff Backend Engineer, Core DevOps: CI/CD Artifact Management (PST) [L45]
 
 Remote, United States
 
@@ -492,28 +492,28 @@ Job
 
 
 
-Intermediate Fullstack Engineer (Ruby/Vue.js), Growth
+Intermediate Fullstack Engineer (Ruby/Vue.js), Growth [L46]
 
 Remote, Poland
 
 [L46]
 
 
-Intermediate Fullstack Engineer (Ruby/Vue.js), Growth
+Intermediate Fullstack Engineer (Ruby/Vue.js), Growth [L47]
 
 Remote, United Kingdom
 
 [L47]
 
 
-Intermediate Fullstack Engineer, Subscription Lifecycle
+Intermediate Fullstack Engineer, Subscription Lifecycle [L48]
 
 Remote, Canada; Remote, United States
 
 [L48]
 
 
-Principal Engineer, Monetization Engineering
+Principal Engineer, Monetization Engineering [L49]
 
 Remote, Canada; Remote, United States
 
@@ -528,14 +528,14 @@ Job
 
 
 
-Principal Technical Program Manager
+Principal Technical Program Manager [L50]
 
 Remote, Canada; Remote, United States
 
 [L50]
 
 
-Principal Technical Program Manager
+Principal Technical Program Manager [L51]
 
 Bangalore, India
 

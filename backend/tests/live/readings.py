@@ -89,6 +89,7 @@ class Replayer:
         self.directory, self.reading = directory, reading
         self.by_key = {entry["key"]: entry for entry in index}
         self.served: list[dict] = []
+        self.answers: list[dict] = []   # every posting the model wrote, as it wrote it
 
     def answer_path(self, entry: dict) -> Path:
         return self.directory / f"{entry['name']}.reading{self.reading}.json"
@@ -102,6 +103,7 @@ class Replayer:
             )
         raw = json.loads(self.answer_path(entry).read_text(encoding="utf-8"))
         jobs = raw["jobs"] if isinstance(raw, dict) else raw
+        self.answers.extend(jobs)
         self.served.append({"name": entry["name"], "postings_returned": len(jobs),
                             "answer_chars": len(self.answer_path(entry).read_text(encoding="utf-8")),
                             "request_chars": entry["request_chars"]})

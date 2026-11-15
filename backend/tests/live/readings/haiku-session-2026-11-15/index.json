@@ -1,32 +1,32 @@
 {
  "requests": [
   {
-   "case": "ashby-linear",
-   "name": "ashby-linear.1",
+   "case": "ashby-linear-number-after-row",
+   "name": "ashby-linear-number-after-row.1",
    "key": "3b783a568e5fb510",
    "request_chars": 5991,
    "model_asked_for": "claude-sonnet-4-6",
    "max_tokens": 16000
   },
   {
-   "case": "greenhouse-gitlab",
-   "name": "greenhouse-gitlab.1",
+   "case": "greenhouse-gitlab-number-after-row",
+   "name": "greenhouse-gitlab-number-after-row.1",
    "key": "9defec59dd92d371",
    "request_chars": 7612,
    "model_asked_for": "claude-sonnet-4-6",
    "max_tokens": 16000
   },
   {
-   "case": "lever-palantir",
-   "name": "lever-palantir.1",
+   "case": "lever-palantir-number-after-row",
+   "name": "lever-palantir-number-after-row.1",
    "key": "438ef3686176d2f8",
    "request_chars": 23175,
    "model_asked_for": "claude-sonnet-4-6",
    "max_tokens": 16000
   },
   {
-   "case": "lever-palantir",
-   "name": "lever-palantir.2",
+   "case": "lever-palantir-number-after-row",
+   "name": "lever-palantir-number-after-row.2",
    "key": "d5190bf70b411d11",
    "request_chars": 13883,
    "model_asked_for": "claude-sonnet-4-6",
@@ -49,18 +49,66 @@
    "max_tokens": 16000
   },
   {
-   "case": "ashby-linear-title-line",
-   "name": "ashby-linear-title-line.1",
+   "case": "ashby-linear-number-on-first-line-only",
+   "name": "ashby-linear-number-on-first-line-only.1",
    "key": "bea393153232491e",
    "request_chars": 5958,
    "model_asked_for": "claude-sonnet-4-6",
    "max_tokens": 16000
   },
   {
-   "case": "greenhouse-gitlab-title-line",
-   "name": "greenhouse-gitlab-title-line.1",
+   "case": "greenhouse-gitlab-number-on-first-line-only",
+   "name": "greenhouse-gitlab-number-on-first-line-only.1",
    "key": "02dcb082db808b23",
    "request_chars": 7562,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "lever-palantir-number-on-first-line-only",
+   "name": "lever-palantir-number-on-first-line-only.1",
+   "key": "de6e61c38ce8c4ee",
+   "request_chars": 23175,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "lever-palantir-number-on-first-line-only",
+   "name": "lever-palantir-number-on-first-line-only.2",
+   "key": "27bb83e1d406c046",
+   "request_chars": 13876,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "ashby-linear",
+   "name": "ashby-linear.1",
+   "key": "dfb3218c36036614",
+   "request_chars": 6181,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "greenhouse-gitlab",
+   "name": "greenhouse-gitlab.1",
+   "key": "bb064ca74150525e",
+   "request_chars": 7904,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "lever-palantir",
+   "name": "lever-palantir.1",
+   "key": "3f589359f073c20e",
+   "request_chars": 23196,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "lever-palantir",
+   "name": "lever-palantir.2",
+   "key": "4017f9fa1b145940",
+   "request_chars": 15951,
    "model_asked_for": "claude-sonnet-4-6",
    "max_tokens": 16000
   }

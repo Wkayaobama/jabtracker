@@ -521,6 +521,11 @@ JABTRACKER_ANTHROPIC_API_KEY=<your key> .venv/bin/python -m pytest tests/live
 - Real boards are replayed from `backend/tests/live/captures/` (fetched earlier by the same
   browser and page function). Refresh them, on a machine that can reach the boards, with
   `python -m tests.live.capture_boards tests/live/captures`.
+- `backend/tests/live/readings/` holds answers Claude Haiku gave to the app's own requests
+  for those boards, recorded once and replayed through the parser and storage on every run —
+  so the reading itself is covered even without a key (the API mechanics around it are not).
+  What those readings showed, and what was changed because of them, is in
+  [docs/test-reports/2026-11-15-haiku-assessment.md](docs/test-reports/2026-11-15-haiku-assessment.md).
 
 Frontend dependencies are locked too: the image installs with `npm ci` from `package-lock.json`. After changing `package.json`, run `npm install` in `frontend/` to update the lockfile, commit both, then:
 

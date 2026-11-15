@@ -21,12 +21,12 @@ from app.scraping.extraction import chunk_text
 from tests.fakes.gateway import FakeGateway
 from tests.live.conftest import load_capture
 from tests.live.measure import (
-    links_of,
     perfect_reader,
     posting_key,
     posting_refs,
     score,
     title_precedes_marker,
+    where_numbers_stand,
 )
 
 SYSTEM_OF_HOST = {
@@ -63,9 +63,11 @@ def test_what_the_page_function_sends_per_posting(board, notes):
     notes.metric("marker_share_of_text", f"{100 * sum(map(len, markers)) / len(text):.1f}%")
     notes.metric("numbered_links_that_are_not_postings", numbered - posting_links)
     notes.metric("characters_sent_vs_page", f"{100 * sum(map(len, pieces)) / len(text.strip()):.0f}%")
-    # Sanity bounds, so a change that bloats the text is noticed.
+    # Sanity bounds, so a change that bloats the text is noticed. (A Lever row
+    # carries its number three times — on the Apply button, on the title's
+    # line and closing the row — which is the most seen: 19% of the text.)
     assert len(text) / len(board.truth) < 200
-    assert sum(map(len, markers)) / len(text) < 0.20
+    assert sum(map(len, markers)) / len(text) < 0.25
 
 
 def test_every_posting_link_in_the_dom_is_numbered_for_the_model(board, notes):
@@ -82,17 +84,30 @@ def test_every_posting_link_in_the_dom_is_numbered_for_the_model(board, notes):
     assert all(page.get("linksOmitted", 0) == 0 for page in board.pages)
 
 
-def test_each_marker_sits_with_its_postings_title(board, notes):
-    """A marker is only useful next to the posting it belongs to: the title
-    has to be in the text just before it."""
-    total, apart = 0, []
-    for page in board.pages:
-        for ref, entry in posting_refs(page, board.truth).items():
-            total += 1
-            if not title_precedes_marker(page["text"], ref, entry["title"]):
-                apart.append(entry["title"])
-    notes.metric("markers_next_to_their_title", f"{total - len(apart)}/{total}")
-    assert apart == []
+def test_each_number_stands_on_the_line_of_its_postings_title_and_closes_the_row(board, notes):
+    """A number is only useful if a reader attributes it to the right posting: it has to stand on the line of that posting's title, and close the row where the row has more lines.
+
+    "Somewhere near the title" is not enough. That is what this test used to
+    ask, and it passed on every board while two of the three were being read
+    wrong: a number on a line of its own, after a row and above the next
+    title, was taken by the model for the next posting's number.
+
+    For a board captured before the page function wrote numbers this way,
+    ``board.pages`` has them added (conftest.load_capture), so this passes by
+    construction; it becomes a real check on the next capture.
+    """
+    now = where_numbers_stand(board.pages, board.truth)
+    notes.metric("numbers_on_their_title_line", f"{now['on_title_line']}/{now['postings']}")
+    notes.metric("rows_of_several_lines_closed_by_their_number", f"{now['closed']}/{now['several_lines']}")
+    if board.repositioned:
+        captured = where_numbers_stand(board.captured_pages, board.truth)
+        notes.metric("as_captured_on_their_title_line", f"{captured['on_title_line']}/{captured['postings']}")
+        notes.metric("as_captured_alone_on_a_line", f"{captured['alone_on_a_line']}/{captured['postings']}")
+        notes.note("layout", "captured with each number only behind its whole link; shown here as the page function writes it now")
+        # The capture really is of the old layout — this check would have failed on it.
+        assert captured["on_title_line"] < captured["postings"]
+    assert now["on_title_line"] == now["postings"]
+    assert now["closed"] == now["several_lines"]
 
 
 def test_posting_ids_are_recognised(board, notes):

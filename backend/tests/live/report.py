@@ -36,7 +36,8 @@ ARBITRATION = [
     ("Does the model word things the same way twice", "Playwright",
      "A second scan of the same page must add nothing and log no change; that is a count."),
     ("Does the page function give the model what it needs on real boards", "Playwright",
-     "Link numbers, markers next to titles, postings whole within a chunk: checked against the DOM."),
+     "Every posting link numbered, each number on the line of its posting's title, postings whole within a "
+     "chunk: checked against the DOM."),
     ("Would the job feed look wrong to a person (placeholder text, an unexpectedly empty feed)", "Claude review",
      "An assertion such as 'the feed is not empty' passes on a feed full of 'undefined'. Never fails a test; flags for a human."),
     ("Is an error message clear enough to act on", "Claude review",
@@ -108,6 +109,12 @@ def build(run_dir: Path) -> str:
         add(f"- **Claude:** **not called — no API key was available to this run.** The {len(needs_claude)} tests "
             f"that need it were skipped and are listed below as *not run*. Model selected for them: `{model}`, the cheapest"
             + (f" (${price[0]:.2f} in / ${price[1]:.2f} out per million tokens)." if price else "."))
+    replayed = [r for r in results if r["module"] == "test_session_readings" and r["outcome"] != "skipped"]
+    if replayed:
+        add(f"- **Recorded readings:** {sum(r['metrics'].get('requests', 0) for r in replayed)} requests of the app, "
+            "answered earlier by Claude Haiku outside the API (one independent agent per request), are replayed "
+            "through the app's parser and storage. No call and no cost in this run; token and cost figures for "
+            "them are estimates from character counts.")
     add(f"- **Result:** {counts.get('passed', 0)} passed, {counts.get('failed', 0)} failed, "
         f"{counts.get('xfailed', 0)} known gaps, {counts.get('skipped', 0)} not run"
         + (f", {counts.get('xpassed', 0)} unexpectedly passing" if counts.get("xpassed") else "")
@@ -139,6 +146,10 @@ def build(run_dir: Path) -> str:
             continue
         add(f"### {heading}")
         add("")
+        if module == "test_session_readings":
+            out.extend(_readings(rows))
+            add("")
+            continue
         table = []
         for r in rows:
             detail = r["message"] if r["outcome"] in ("failed", "skipped", "xfailed", "xpassed") else ""
@@ -160,7 +171,7 @@ def build(run_dir: Path) -> str:
         add("Measured against the posting links the browser found in each page's DOM.")
         add("")
         out.extend(_table(
-            ["Board", "Postings on page", "Stored", "Coverage", "Precision", "Titles agree", "Requests", "Cost"],
+            ["Board", "Postings on page", "Stored", "Coverage", "Precision", "Title matches its link", "Requests", "Cost"],
             [[r.get("param") or r["title"], r["metrics"].get("postings_on_page"), r["metrics"].get("stored"),
               _percent(r["metrics"].get("coverage")), _percent(r["metrics"].get("precision")),
               _percent(r["metrics"].get("title_agreement")),
@@ -245,6 +256,77 @@ def build(run_dir: Path) -> str:
         "`python -m tests.live.capture_boards tests/live/captures` on a machine that can reach the boards.")
     add("")
     return "\n".join(out)
+
+
+def _readings(rows: list[dict]) -> list[str]:
+    """The recorded readings: one row per page read, then what the answers are made of."""
+    lines: list[str] = []
+    twice = {r.get("param"): r for r in rows if r["test"].startswith("test_a_second_independent_reading")}
+    rows = [r for r in rows if not r["test"].startswith("test_a_second_independent_reading")]
+    table = []
+    for r in rows:
+        m = r["metrics"]
+        on_page = m.get("postings_on_page", m.get("placeholder_postings_on_page", "–"))
+        again = twice.get(r.get("param"))
+        if again is None or again["outcome"] == "skipped":
+            second = "not read twice"
+        else:
+            second = (f"{again['metrics'].get('second_reading_new')} new, "
+                      f"{again['metrics'].get('second_reading_changed')} changed")
+        table.append([
+            r.get("param") or r["title"],
+            OUTCOME_LABEL[r["outcome"]],
+            f"{m.get('stored', '–')} / {on_page}",
+            m.get("postings_on_the_right_link") or m.get("fields_exact", {}).get("title", "–"),
+            m.get("title_and_location_from_its_own_row", m.get("fields_exact", {}).get("location", "–")),
+            m.get("rejected_by_validation", "–"),
+            second,
+            f"{m.get('est_tokens_in', '–')} → {m.get('est_tokens_out', '–')}",
+            f"{m.get('est_cost_cheapest', '–')} · {m.get('est_cost_app_default', '–')}",
+        ])
+    lines += _table(
+        ["Page", "Outcome", "Stored / postings on page", "On its own link", "Title and location from its own row",
+         "Rejected", "Second reading", "Est. tokens in → out", "Est. cost: cheapest · app default"],
+        table,
+    )
+    lines.append("")
+    lines.append("*On its own link*: of the postings on the page, how many were stored with the link whose own text "
+                 "carries their title. *Title and location from its own row*: the same, and the stored location is "
+                 "in that link's text too — neighbouring postings often share a title. A page without a suffix is "
+                 "the layout the page function writes; the suffixed ones are layouts it does not write, kept as the "
+                 "record of what each did (a *known gap* there is the reason it is not written).")
+    flaky = [r for r in twice.values() if r["metrics"].get("second_reading_changes")]
+    for r in flaky:
+        lines.append("")
+        lines.append(f"Second reading of {r.get('param')}, changes logged: " + "; ".join(r["metrics"]["second_reading_changes"]))
+    lines.append("")
+    checked = [r for r in rows if r["metrics"].get("title_check_wrong_links")]
+    if checked:
+        lines.append("What a check without a model would have seen — is each stored title in the text of its own link:")
+        lines.append("")
+        lines += _table(
+            ["Page", "Wrong links", "Flagged by the check", "False alarms", "Right link could be named"],
+            [[r.get("param"), r["metrics"]["title_check_wrong_links"],
+              f"{r['metrics']['title_check_wrong_links_flagged']} of {r['metrics']['title_check_wrong_links']}",
+              r["metrics"]["title_check_false_alarms"], r["metrics"]["title_check_right_link_could_be_named"]]
+             for r in checked],
+        )
+        lines.append("")
+    answered = [r for r in rows if r["metrics"].get("answer_postings")]
+    if answered:
+        lines.append("What the answers are made of (output is most of what a reading costs):")
+        lines.append("")
+        lines += _table(
+            ["Page", "Postings written", "Characters per posting", "Largest answer, est. tokens",
+             "Spent on descriptions", "Spent on empty fields", "Most frequent description"],
+            [[r.get("param"), r["metrics"]["answer_postings"], r["metrics"]["answer_characters_per_posting"],
+              r["metrics"].get("largest_answer_est_tokens", "–"),
+              r["metrics"]["answer_share_by_field"].get("description", "0%"),
+              r["metrics"]["answer_share_of_empty_fields"],
+              " / ".join(f"{text!r} ×{count}" for text, count in r["metrics"]["answer_descriptions"][:1])]
+             for r in answered],
+        )
+    return lines
 
 
 def _grouped(results: list[dict]) -> list[tuple[str, list[dict]]]:

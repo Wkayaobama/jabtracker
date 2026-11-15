@@ -31,6 +31,7 @@ from anthropic import AsyncAnthropic
 
 from tests.live import models
 from tests.live.judge import Judgement, judge_page
+from tests.live.measure import number_first_lines
 from tests.live.meter import Call, Ledger
 from tests.live.page_state import snapshot
 
@@ -350,13 +351,20 @@ def claude(request, run, notes, monkeypatch, app_settings) -> Claude:
 # Real boards, as the local browser fetched them
 # ---------------------------------------------------------------------------
 
+# Where the page function wrote a link's number when a board was captured.
+NUMBERS_AFTER_LINK = "after_link"      # behind the whole link (until the 2026-11-15 fix)
+NUMBERS_ON_FIRST_LINE = "first_line"   # at the end of the first line of the link's text
+
+
 @dataclass
 class Capture:
     name: str
     target: dict
     fetched_at: str
-    records: list[dict]     # what the page function returned, per page
-    truth: list[dict]       # posting links the browser found in the DOM
+    records: list[dict]            # per page, as the page function writes them now
+    truth: list[dict]              # posting links the browser found in the DOM
+    captured_records: list[dict]   # per page, exactly as saved when the board was fetched
+    link_numbers: str              # where the numbers stood in the captured text
 
     @property
     def url(self) -> str:
@@ -366,15 +374,38 @@ class Capture:
     def pages(self) -> list[dict]:
         return [record for record in self.records if not record.get("#error")]
 
+    @property
+    def captured_pages(self) -> list[dict]:
+        return [record for record in self.captured_records if not record.get("#error")]
+
+    @property
+    def repositioned(self) -> bool:
+        """Were the link numbers moved after the capture, to match the page function of today?"""
+        return self.link_numbers == NUMBERS_AFTER_LINK
+
 
 def load_capture(name: str) -> Capture:
+    """A captured board, with its text as the page function writes it now.
+
+    A capture holds each page's text, not its DOM, and the boards cannot be
+    fetched again from everywhere this suite runs. Captures made while the
+    page function still wrote a link's number behind the whole link therefore
+    have the numbers of their posting links added to the links' first lines
+    here (measure.number_first_lines) — the one thing that changed. The text
+    exactly as captured stays available as ``captured_records``.
+    """
     summary = json.loads((CAPTURES_DIR / f"{name}.summary.json").read_text(encoding="utf-8"))
+    captured = json.loads((CAPTURES_DIR / f"{name}.records.json").read_text(encoding="utf-8"))
+    truth = json.loads((CAPTURES_DIR / f"{name}.truth.json").read_text(encoding="utf-8"))
+    link_numbers = summary.get("link_numbers", NUMBERS_AFTER_LINK)
     return Capture(
         name=name,
         target=summary["target"],
         fetched_at=summary["fetched_at"],
-        records=json.loads((CAPTURES_DIR / f"{name}.records.json").read_text(encoding="utf-8")),
-        truth=json.loads((CAPTURES_DIR / f"{name}.truth.json").read_text(encoding="utf-8")),
+        records=number_first_lines(captured, truth) if link_numbers == NUMBERS_AFTER_LINK else captured,
+        truth=truth,
+        captured_records=captured,
+        link_numbers=link_numbers,
     )
 
 

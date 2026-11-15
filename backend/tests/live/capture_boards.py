@@ -93,6 +93,8 @@ async def capture(name: str, target: dict, out: Path) -> dict:
         "name": name,
         "target": target,
         "fetched_at": started.isoformat(timespec="seconds"),
+        # Where the page function writes a link's number (see conftest.load_capture).
+        "link_numbers": "first_line",
         "pages": [
             {"url": item.get("url"), "chars": len(item.get("text") or ""), "links": len(item.get("links") or []),
              "next_url": item.get("nextUrl"), "next_enqueued": item.get("nextEnqueued")}
