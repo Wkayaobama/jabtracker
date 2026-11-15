@@ -111,59 +111,71 @@ PLACEHOLDER_JOBS: tuple[Job, ...] = (
     Job("9003", "{{job.title}}", "{{company}}", "undefined", "undefined", "1970-01-01", "undefined", ("undefined",), "Other"),
 )
 
-# One entry per way a site can lay out the text of a link: name -> (the link's
-# first line of text, HTML with {href} for the link's address). The link's
-# number belongs at the end of that first line, whatever the layout.
-LINK_LAYOUTS: dict[str, tuple[str, str]] = {
+# One entry per way a site can lay out the text of a link: name -> (HTML with
+# {href} for the link's address, the lines of text the link must read as, with
+# {n} for its number). The number stands at the end of the link's first line
+# and, when there are more lines, once more behind the link.
+LINK_LAYOUTS: dict[str, tuple[str, list[str]]] = {
     # A whole row is one link — the three most common applicant tracking systems:
     "row-of-paragraphs": (          # Greenhouse
-        "Director, Support",
         '<a href="{href}"><p>Director, Support</p><p>Bangalore, India</p></a>',
+        ["Director, Support [L{n}]", "Bangalore, India", "[L{n}]"],
     ),
     "row-with-heading": (           # Ashby
-        "Account Executive",
         '<a href="{href}"><div><h3>Account Executive</h3><div><p>GTM • Singapore • Full time</p></div></div></a>',
+        ["Account Executive [L{n}]", "GTM • Singapore • Full time", "[L{n}]"],
     ),
     "row-with-apply-button": (      # Lever: a button and the row share one address
-        "Business Partner",
         '<div><a href="{href}">Apply</a></div>'
         '<a href="{href}"><h5>Business Partner</h5><div><span>ON-SITE — FULL-TIME</span><span>LONDON</span></div></a>',
+        ["Apply [L{n}]", "Business Partner [L{n}]", "ON-SITE — FULL-TIMELONDON", "[L{n}]"],
     ),
     # Other ways a link's text gets more than one line:
-    "line-break": ("Data Analyst", '<a href="{href}">Data Analyst<br>Remote</a>'),
-    "text-then-block": ("Field Engineer", '<a href="{href}">Field Engineer<div>Paris</div></a>'),
-    "flex-row": (
-        "Office Manager",
-        '<a href="{href}" style="display: flex; gap: 1em"><span>Office Manager</span><span>Oslo</span></a>',
+    "line-break": ('<a href="{href}">Data Analyst<br>Remote</a>', ["Data Analyst [L{n}]", "Remote [L{n}]"]),
+    "text-then-block": (
+        '<a href="{href}">Field Engineer<div>Paris</div></a>',
+        ["Field Engineer [L{n}]", "Paris", "[L{n}]"],
     ),
-    "preformatted": ("Tax Accountant", '<a href="{href}" style="white-space: pre-line">Tax Accountant\nMadrid</a>'),
+    "flex-row": (
+        '<a href="{href}" style="display: flex; gap: 1em"><span>Office Manager</span><span>Oslo</span></a>',
+        ["Office Manager [L{n}]", "Oslo", "[L{n}]"],
+    ),
+    "preformatted": (
+        '<a href="{href}" style="white-space: pre-line">Tax Accountant\nMadrid</a>',
+        ["Tax Accountant [L{n}]", "Madrid [L{n}]"],
+    ),
     "display-contents": (           # an element without a box of its own does not end the line
-        "Brand Writer",
         '<a href="{href}"><span style="display: contents">Brand</span> <span>Writer</span><div>Wien</div></a>',
+        ["Brand Writer [L{n}]", "Wien", "[L{n}]"],
     ),
     "inline-blocks": (              # inline-level boxes stay on the line
-        "Support Lead Remote",
         '<a href="{href}"><span style="display: inline-block">Support Lead</span> '
         '<span style="display: inline-block">Remote</span><div>Kyiv</div></a>',
+        ["Support Lead Remote [L{n}]", "Kyiv", "[L{n}]"],
     ),
     "hidden-block-in-the-line": (   # nor does an element that is not displayed end it
-        "Night Auditor",
         '<a href="{href}">Night<div style="display: none">Hidden shift</div> Auditor<div>Riga</div></a>',
+        ["Night Auditor [L{n}]", "Riga", "[L{n}]"],
     ),
     # Text in the link that is not rendered must not be taken for its first line:
     "unrendered-text-first": (
-        "Legal Counsel",
         '<a href="{href}"><span style="display: none">Hidden label</span>'
         '<span style="visibility: hidden">Unseen label</span>'
         '<svg width="8" height="8"><title>Icon label</title></svg>'
         '<canvas width="8" height="8">Canvas fallback</canvas>'
         "<div>Legal Counsel</div><div>Lyon</div></a>",
+        ["Legal Counsel [L{n}]", "Lyon", "[L{n}]"],
     ),
-    # One line of text, in one piece or several: the number goes at its end.
-    "one-line": ("Sales Lead", '<a href="{href}">Sales Lead</a>'),
-    "one-line-in-parts": ("Staff Engineer", '<a href="{href}"><span>Staff</span> <b>Engineer</b></a>'),
+    # One line of text, however it is marked up: the number once, at its end.
+    "one-line": ('<a href="{href}">Sales Lead</a>', ["Sales Lead [L{n}]"]),
+    "one-line-in-parts": ('<a href="{href}"><span>Staff</span> <b>Engineer</b></a>', ["Staff Engineer [L{n}]"]),
+    "one-line-in-a-block": ('<a href="{href}"><div>Shift Manager</div></a>', ["Shift Manager [L{n}]"]),
+    "one-line-then-hidden": (
+        '<a href="{href}"><div>Yard Planner</div><div style="display: none">Hidden place</div></a>',
+        ["Yard Planner [L{n}]"],
+    ),
     # No text at all: the number is all there is.
-    "icon": ("", '<a href="{href}"><svg width="8" height="8"></svg></a>'),
+    "icon": ('<a href="{href}"><svg width="8" height="8"></svg></a>', ["[L{n}]"]),
 }
 
 
@@ -322,7 +334,7 @@ class JobBoard:
         if path == "/link-layouts":
             sections = "".join(
                 f'<section id="{name}">{markup.format(href=link_layout_path(name))}</section>'
-                for name, (_, markup) in LINK_LAYOUTS.items()
+                for name, (markup, _) in LINK_LAYOUTS.items()
             )
             return 200, _page("Link layouts", f"<h1>Link layouts</h1>{sections}")
         if path == "/moved":

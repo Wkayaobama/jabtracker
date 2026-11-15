@@ -2,17 +2,23 @@
 
 The model is given the page as text, with every link's number written into
 it (``[L12]``), and answers with numbers. Whether a posting ends up with its
-own link therefore depends on *where* in the text its link's number stands.
+own link — and its own location — therefore depends on *where* in the text
+the numbers stand. Two rules, each found by having Claude Haiku read real
+boards (tests/live/test_session_readings.py):
 
-The bug this guards against: the number was appended to the link element.
-On boards where a whole row is one link — title on the first line, location
-below — it then stood on a line of its own after the row, directly above the
-next title. Claude Haiku, reading real Greenhouse and Ashby boards, took it
-for the next posting's number: 12 of 50 and 15 of 33 postings kept their own
-link, in two independent readings each (tests/live/test_session_readings.py).
+* **The number stands at the end of the first line of the link's text.**
+  It used to be appended to the link element. On boards where a whole row is
+  one link — title on the first line, location below — it then stood on a
+  line of its own after the row, directly above the next title, and was read
+  as the next posting's number: on a Greenhouse and an Ashby board nearly
+  every posting was stored with its neighbour's link, in two independent
+  readings each.
+* **A link with more than one line of text gets its number once more behind
+  it.** With the number only on the first line nothing marks where a row
+  ends; on a long Lever board read in pieces, a piece that started in the
+  middle of a row had every location taken from the row above.
 
-The rule now: the number stands at the end of the first line of the link's
-text. Every test here runs the real page function in Chromium.
+Every test here runs the real page function in Chromium.
 """
 import re
 
@@ -26,7 +32,7 @@ from tests.helpers import plan
 
 pytestmark = pytest.mark.browser
 
-# The placement this repository had: the number appended to the link element.
+# The placement this repository had: the number appended to the link element, nothing else.
 NUMBER_AFTER_THE_WHOLE_LINK = "anchor.appendChild(document.createTextNode(` [L${ref}]`));"
 
 
@@ -34,9 +40,7 @@ def page_function_with_the_number_after_the_whole_link() -> str:
     """The current page function with only the placement put back as it was."""
     current = "numbered.push({ anchor, ref });"
     assert PAGE_FUNCTION.count(current) == 1
-    return PAGE_FUNCTION.replace(current, NUMBER_AFTER_THE_WHOLE_LINK).replace(
-        "for (const entry of numbered) entry.place = endOfFirstLine(entry.anchor);", ""
-    )
+    return PAGE_FUNCTION.replace(current, NUMBER_AFTER_THE_WHOLE_LINK)
 
 
 async def fetch(web_scraper, url: str, *, page_function: str | None = None) -> dict:
@@ -59,76 +63,52 @@ def layouts_url(job_site) -> str:
     return job_site.url("/link-layouts")
 
 
-@pytest.mark.parametrize("layout", [name for name, (title, _) in LINK_LAYOUTS.items() if title])
-async def test_the_number_stands_at_the_end_of_the_links_first_line(layout, web_scraper, job_site, layouts_url):
-    title, _ = LINK_LAYOUTS[layout]
+def number_of(record: dict, url: str) -> int:
+    return next(link["ref"] for link in record["links"] if link["url"] == url)
+
+
+@pytest.mark.parametrize("layout", list(LINK_LAYOUTS))
+async def test_a_link_reads_with_its_number_on_the_first_line_and_closing_it(layout, web_scraper, job_site, layouts_url):
+    """Each layout reads exactly as written down next to it in LINK_LAYOUTS."""
+    _, expected = LINK_LAYOUTS[layout]
     record = await fetch(web_scraper, layouts_url)
-    ref = next(link["ref"] for link in record["links"] if link["url"] == job_site.url(link_layout_path(layout)))
+    ref = number_of(record, job_site.url(link_layout_path(layout)))
+    expected = [line.format(n=ref) for line in expected]
 
     lines = lines_of(record)
-    assert f"{title} [L{ref}]" in lines, [line for line in lines if title in line or f"[L{ref}]" in line]
-    # Never on a line of its own: that is where it gets read as the next row's number.
-    assert f"[L{ref}]" not in lines
+    at = lines.index(expected[0])
+    assert lines[at : at + len(expected)] == expected
+    # Nowhere else, and not once more than written down.
+    assert record["text"].count(f"[L{ref}]") == sum(line.count(f"[L{ref}]") for line in expected)
 
 
-async def test_a_row_link_reads_title_and_number_then_the_rest(web_scraper, job_site, layouts_url):
-    """The three row layouts as the model gets them, line by line."""
+async def test_a_number_alone_on_a_line_always_closes_the_row_above_it(web_scraper, job_site, layouts_url):
+    """A number on a line of its own is harmless only as the second of a pair:
+    the same number must stand on a line of text above it, with no other
+    link's number in between. Alone, it is read as the next row's number."""
     record = await fetch(web_scraper, layouts_url)
-    ref = {link["url"]: link["ref"] for link in record["links"]}
-    lines = lines_of(record)
-
-    def following(first: str, count: int) -> list[str]:
-        at = lines.index(first)
-        return lines[at : at + count]
-
-    greenhouse = ref[job_site.url(link_layout_path("row-of-paragraphs"))]
-    assert following(f"Director, Support [L{greenhouse}]", 2) == [
-        f"Director, Support [L{greenhouse}]", "Bangalore, India",
-    ]
-    ashby = ref[job_site.url(link_layout_path("row-with-heading"))]
-    assert following(f"Account Executive [L{ashby}]", 2) == [
-        f"Account Executive [L{ashby}]", "GTM • Singapore • Full time",
-    ]
-    # A button and the row with the same address carry the same number.
-    lever = ref[job_site.url(link_layout_path("row-with-apply-button"))]
-    assert following(f"Apply [L{lever}]", 3) == [
-        f"Apply [L{lever}]", f"Business Partner [L{lever}]", "ON-SITE — FULL-TIMELONDON",
-    ]
+    icon = number_of(record, job_site.url(link_layout_path("icon")))
+    open_number = None
+    for line in lines_of(record):
+        numbers = [int(number) for number in re.findall(r"\[L(\d+)\]", line)]
+        if re.fullmatch(r"\[L\d+\]", line):
+            if numbers[0] != icon:
+                assert numbers[0] == open_number, f"[L{numbers[0]}] stands alone after text numbered {open_number}"
+        elif numbers:
+            open_number = numbers[-1]
 
 
-async def test_text_that_is_not_rendered_is_not_the_first_line(web_scraper, job_site, layouts_url):
+async def test_text_that_is_not_rendered_is_not_read(web_scraper, layouts_url):
     record = await fetch(web_scraper, layouts_url)
-    ref = next(
-        link["ref"] for link in record["links"]
-        if link["url"] == job_site.url(link_layout_path("unrendered-text-first"))
-    )
-    text = record["text"]
-    # The number was not written into the hidden label, where it would be lost.
-    assert text.count(f"[L{ref}]") == 1
-    for unrendered in ("Hidden label", "Unseen label", "Icon label", "Canvas fallback"):
-        assert unrendered not in text
+    for unrendered in ("Hidden label", "Unseen label", "Icon label", "Canvas fallback", "Hidden shift", "Hidden place"):
+        assert unrendered not in record["text"]
 
 
-async def test_a_link_without_text_still_carries_its_number(web_scraper, job_site, layouts_url):
+async def test_every_numbered_link_has_its_number_in_the_text(web_scraper, layouts_url):
+    """Moving numbers about must not lose one."""
     record = await fetch(web_scraper, layouts_url)
-    ref = next(link["ref"] for link in record["links"] if link["url"] == job_site.url(link_layout_path("icon")))
-    assert record["text"].count(f"[L{ref}]") == 1
-
-
-async def test_every_numbered_link_has_its_number_in_the_text_exactly_as_often_as_it_occurs(
-    web_scraper, job_site, layouts_url
-):
-    """Moving a number must not lose or duplicate one."""
-    record = await fetch(web_scraper, layouts_url)
-    markers = [int(number) for number in re.findall(r"\[L(\d+)\]", record["text"])]
-    assert sorted(set(markers)) == [link["ref"] for link in record["links"]]
-    lever = next(
-        link["ref"] for link in record["links"]
-        if link["url"] == job_site.url(link_layout_path("row-with-apply-button"))
-    )
-    assert {ref: markers.count(ref) for ref in set(markers)} == {
-        link["ref"]: 2 if link["ref"] == lever else 1 for link in record["links"]
-    }
+    in_text = {int(number) for number in re.findall(r"\[L(\d+)\]", record["text"])}
+    assert in_text == {link["ref"] for link in record["links"]}
 
 
 async def test_a_two_line_next_link_is_still_recognised(web_scraper, job_site):

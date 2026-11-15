@@ -13,11 +13,11 @@
 //
 // What it does on every page:
 //
-//   1. Numbers each distinct link and writes its number at the end of the
-//      first line of the link's text as `[L12]`, then reads the page as
-//      rendered text. The posting a link belongs to can then be found by
-//      position, and its URL comes from the returned table — never from a
-//      model's memory of a URL.
+//   1. Numbers each distinct link and writes its number into the link's
+//      text as `[L12]` — at the end of its first line and, if it has more
+//      lines, again behind it — then reads the page as rendered text. The
+//      posting a link belongs to can then be found by position, and its URL
+//      comes from the returned table — never from a model's memory of a URL.
 //   2. Follows the crawl plan in `customData` (built by crawl_plan.py):
 //      on listing pages it queues the next listing page and the pages of
 //      individual postings, within the limits it was given.
@@ -59,20 +59,29 @@ async function pageFunction(context) {
     }
 
     // Where a link's number is written: at the end of the FIRST LINE of the
-    // link's text, not after the whole link.
+    // link's text and, when the text has more lines, once more behind the
+    // link. Both halves were found by having Claude read real boards
+    // (docs/test-reports/2026-11-15-haiku-assessment.md):
     //
-    // On many job boards a whole row is one link: the title on its first
-    // line, location and the rest below. A number appended to such a link
-    // lands on a line of its own after the row — directly above the next
-    // title, where a reader takes it for the next posting's number. Measured
-    // on real boards read by Claude: 12 of 50 (Greenhouse) and 15 of 33
-    // (Ashby) postings kept their own link; with the number on the title's
-    // line, all of them (docs/test-reports/2026-11-15-haiku-assessment.md).
+    //   Director, Support (Bengaluru) [L2]      <- names the row's link
+    //   Bangalore, India
+    //   [L2]                                    <- closes the row
+    //   Manager, Support Engineering (AMER) [L3]
+    //
+    // * On many job boards a whole row is one link: the title on its first
+    //   line, location and the rest below. With the number only behind the
+    //   link it stands on a line of its own, directly above the next title,
+    //   and is read as the next posting's number: on a Greenhouse and an
+    //   Ashby board nearly every posting was stored with its neighbour's link.
+    // * With the number only on the first line nothing marks where a row
+    //   ends. Where a piece of a long page started in the middle of a row,
+    //   the leftover line was paired with the next title, and every location
+    //   in that piece was taken from the row above.
     //
     // The first line ends where innerText breaks it: at a <br>, where a
     // block-level element starts or ends, or at a line break in text whose
     // white space is preserved. A link whose text is one line gets its number
-    // at its end, as before; a link without text (an icon) too.
+    // once, at its end; a link without text (an icon) too.
     const textRange = document.createRange();
     const isRenderedText = (node) => {
         if (!node.nodeValue.trim()) return false;
@@ -129,17 +138,22 @@ async function pageFunction(context) {
         walk(anchor);
         return place;
     };
-    // All places are worked out before anything is inserted, so the page is
+    // Everything is worked out before anything is inserted, so the page is
     // laid out once and not once per link.
-    for (const entry of numbered) entry.place = endOfFirstLine(entry.anchor);
-    for (const { ref, place } of numbered) {
-        const marker = document.createTextNode(` [L${ref}]`);
+    for (const entry of numbered) {
+        entry.place = endOfFirstLine(entry.anchor);
+        const lines = (entry.anchor.innerText || '').split('\n').filter((line) => line.trim());
+        entry.closes = lines.length > 1;
+    }
+    for (const { anchor, ref, place, closes } of numbered) {
+        const marker = () => document.createTextNode(` [L${ref}]`);
         if (place.split) {
             const rest = place.split.splitText(place.at);
-            rest.parentNode.insertBefore(marker, rest);
+            rest.parentNode.insertBefore(marker(), rest);
         } else {
-            place.parent.insertBefore(marker, place.before);
+            place.parent.insertBefore(marker(), place.before);
         }
+        if (closes) anchor.appendChild(marker());
     }
 
     // innerText is the text as rendered: hidden elements and the contents of
