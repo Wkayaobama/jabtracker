@@ -432,7 +432,8 @@ curl -H "Authorization: Bearer $API_TOKEN" http://localhost:8000/api/targets
 │   ├── tests/                  # pytest suite (needs a MongoDB, see below)
 │   ├── scripts/
 │   │   ├── check_real_scrape.py        # One real scan, end to end (Quick start, step 4)
-│   │   └── check_regression_guards.py  # CI: known bugs must stay caught
+│   │   ├── check_regression_guards.py  # CI: known bugs must stay caught
+│   │   └── start_test_mongo.sh         # The MongoDB the tests need
 │   ├── Dockerfile
 │   ├── requirements.in         # direct dependencies — edit this one
 │   ├── requirements.txt        # generated lock: every package pinned with hashes
@@ -482,7 +483,7 @@ docker compose up --build backend
 The suite runs against a real MongoDB and Python 3.12 (what the image uses):
 
 ```bash
-docker run --rm -d -p 127.0.0.1:27017:27017 mongo:7
+backend/scripts/start_test_mongo.sh
 cd backend
 python3.12 -m venv .venv
 .venv/bin/pip install --require-hashes -r requirements-dev.txt
@@ -490,6 +491,8 @@ python3.12 -m venv .venv
 .venv/bin/pytest
 ```
 
+The first line starts MongoDB 7 in Docker on `127.0.0.1:27017` (and reuses it next time). Where
+Docker Hub is unreachable or rate-limited it takes the same image from Amazon's public mirror.
 Set `TEST_MONGO_URL` to use a different MongoDB. Each test creates and drops its own database.
 
 The tests marked `ui` drive the production build of the frontend in a browser against the real backend (unlock, add a board, press Scan, see the postings). They need `npm ci && npm run build` in `frontend/` first and are skipped, visibly, when there is no build.

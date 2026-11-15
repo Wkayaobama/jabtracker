@@ -73,6 +73,7 @@ def test_commands_in_the_readme_are_ones_this_repository_supports():
         "python3 backend/scripts/check_real_scrape.py ", "scripts/backup.sh", "scripts/restore.sh ",
         "curl ", "cd backend", "python3.12 -m venv", ".venv/bin/",
         "JABTRACKER_ANTHROPIC_API_KEY=<your key> .venv/bin/python -m pytest tests/live",
+        "backend/scripts/start_test_mongo.sh",
     )
     unknown = [command for command in commands if not command.startswith(known_prefixes)]
     assert unknown == []
@@ -117,6 +118,9 @@ def test_scripts_are_executable_and_parse():
         path = REPO_ROOT / script
         assert path.stat().st_mode & 0o111, f"{script} is not executable"
         assert subprocess.run(["bash", "-n", str(path)], capture_output=True).returncode == 0
+    mongo = REPO_ROOT / "backend/scripts/start_test_mongo.sh"
+    assert mongo.stat().st_mode & 0o111
+    assert subprocess.run(["bash", "-n", str(mongo)], capture_output=True).returncode == 0
     check = REPO_ROOT / "backend/scripts/check_real_scrape.py"
     assert check.stat().st_mode & 0o111
     help_text = subprocess.run(["python3", str(check), "--help"], capture_output=True, text=True)
