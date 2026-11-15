@@ -1,0 +1,68 @@
+{
+ "requests": [
+  {
+   "case": "ashby-linear",
+   "name": "ashby-linear.1",
+   "key": "3b783a568e5fb510",
+   "request_chars": 5991,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "greenhouse-gitlab",
+   "name": "greenhouse-gitlab.1",
+   "key": "9defec59dd92d371",
+   "request_chars": 7612,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "lever-palantir",
+   "name": "lever-palantir.1",
+   "key": "438ef3686176d2f8",
+   "request_chars": 23175,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "lever-palantir",
+   "name": "lever-palantir.2",
+   "key": "d5190bf70b411d11",
+   "request_chars": 13883,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "fixture-careers",
+   "name": "fixture-careers.1",
+   "key": "19432217fc4426ba",
+   "request_chars": 3632,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "fixture-placeholder",
+   "name": "fixture-placeholder.1",
+   "key": "b4b8ccdd2398b51e",
+   "request_chars": 3339,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "ashby-linear-title-line",
+   "name": "ashby-linear-title-line.1",
+   "key": "bea393153232491e",
+   "request_chars": 5958,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  },
+  {
+   "case": "greenhouse-gitlab-title-line",
+   "name": "greenhouse-gitlab-title-line.1",
+   "key": "02dcb082db808b23",
+   "request_chars": 7562,
+   "model_asked_for": "claude-sonnet-4-6",
+   "max_tokens": 16000
+  }
+ ]
+}

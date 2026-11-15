@@ -126,6 +126,7 @@ def build(run_dir: Path) -> str:
     # ---- results ----------------------------------------------------------
     sections = [
         ("Real boards, fetch stage and pipeline — Playwright only", "test_real_boards"),
+        ("Recorded readings — real pages read by Claude Haiku, replayed through the parser", "test_session_readings"),
         ("The app with real Claude", "test_live_claude"),
         ("Bookkeeping of the run itself", "test_meter"),
         ("Review list", "test_zz_needs_review"),
@@ -151,18 +152,20 @@ def build(run_dir: Path) -> str:
         add("")
 
     # ---- real boards ------------------------------------------------------
-    board_rows = [r for r in results if r["module"] == "test_live_claude" and "coverage" in r["metrics"]]
+    board_rows = [r for r in results
+                  if r["module"] in ("test_live_claude", "test_session_readings") and "coverage" in r["metrics"]]
     if board_rows:
         add("### Real boards read by Claude")
         add("")
         add("Measured against the posting links the browser found in each page's DOM.")
         add("")
         out.extend(_table(
-            ["Board", "Postings on page", "Stored", "Coverage", "Precision", "Titles agree", "Calls", "Cost"],
+            ["Board", "Postings on page", "Stored", "Coverage", "Precision", "Titles agree", "Requests", "Cost"],
             [[r.get("param") or r["title"], r["metrics"].get("postings_on_page"), r["metrics"].get("stored"),
               _percent(r["metrics"].get("coverage")), _percent(r["metrics"].get("precision")),
-              _percent(r["metrics"].get("title_agreement")), r["metrics"].get("claude_calls", "–"),
-              r["metrics"].get("cost", "–")] for r in board_rows],
+              _percent(r["metrics"].get("title_agreement")),
+              r["metrics"].get("claude_calls", r["metrics"].get("requests", "–")),
+              r["metrics"].get("cost", r["metrics"].get("est_cost_cheapest", "–"))] for r in board_rows],
         ))
         add("")
         for r in board_rows:

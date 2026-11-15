@@ -50,6 +50,24 @@ def test_the_browser_loaded_the_board(board, notes):
     assert len(board.truth) >= 10, "the browser found hardly any posting links: wrong page?"
 
 
+def test_what_the_page_function_sends_per_posting(board, notes):
+    """How economical is the text the model is given: characters per posting, and how much of it is link markers."""
+    text = "".join(page["text"] for page in board.pages)
+    markers = re.findall(r" ?\[L\d+\]", text)
+    posting_links = sum(len(posting_refs(page, board.truth)) for page in board.pages)
+    numbered = sum(len(page["links"]) for page in board.pages)
+    pieces = [piece for page in board.pages for piece in chunk_text(page["text"].strip(), settings.extraction_chunk_chars)]
+    notes.metric("characters_per_posting", round(len(text) / len(board.truth)))
+    notes.metric("markers_in_text", len(markers))
+    notes.metric("markers_per_posting", round(len(markers) / len(board.truth), 2))
+    notes.metric("marker_share_of_text", f"{100 * sum(map(len, markers)) / len(text):.1f}%")
+    notes.metric("numbered_links_that_are_not_postings", numbered - posting_links)
+    notes.metric("characters_sent_vs_page", f"{100 * sum(map(len, pieces)) / len(text.strip()):.0f}%")
+    # Sanity bounds, so a change that bloats the text is noticed.
+    assert len(text) / len(board.truth) < 200
+    assert sum(map(len, markers)) / len(text) < 0.20
+
+
 def test_every_posting_link_in_the_dom_is_numbered_for_the_model(board, notes):
     """The model can only attach a link it can name: each posting link the
     browser found must be in the page's link table, with its marker in the text."""

@@ -143,3 +143,38 @@ def score(stored_jobs: list[dict], truth: list[dict]) -> Score:
         extra=[job["title"] for job in extra],
         title_differences=differences,
     )
+
+
+# ---------------------------------------------------------------------------
+# Trying out a different marker position on a captured page
+# ---------------------------------------------------------------------------
+
+def markers_on_title_lines(pages: list[dict], truth: list[dict]) -> list[dict]:
+    """The captured pages as they would read if each posting link's number
+    stood on the line of its title instead of after the whole link.
+
+    A capture holds the page's text, not its DOM, so a change to where the
+    page function writes a marker cannot be re-run on it. For posting links
+    the effect can be reproduced exactly, though: the link's own text is
+    known (``truth``), so its marker is moved from behind that text to the
+    end of its first line. Other links keep their markers where they were.
+    """
+    moved = []
+    for page in pages:
+        text = page["text"]
+        for ref, entry in posting_refs(page, truth).items():
+            title = entry["title"]
+            marker = re.search(rf"\s*\[L{ref}\](?!\d)", text)
+            if not marker or not title:
+                continue
+            at = text.rfind(title, 0, marker.start() + 1)
+            if at == -1 or marker.start() - at > 600:
+                continue
+            end_of_title = at + len(title)
+            if text[end_of_title:marker.start()].strip() == "":
+                # Already directly behind the title: just keep it on that line.
+                text = text[:end_of_title] + f" [L{ref}]" + text[marker.end():]
+            else:
+                text = text[:end_of_title] + f" [L{ref}]" + text[end_of_title:marker.start()] + text[marker.end():]
+        moved.append({**page, "text": text})
+    return moved
