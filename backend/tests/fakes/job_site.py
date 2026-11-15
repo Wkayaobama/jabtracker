@@ -111,6 +111,76 @@ PLACEHOLDER_JOBS: tuple[Job, ...] = (
     Job("9003", "{{job.title}}", "{{company}}", "undefined", "undefined", "1970-01-01", "undefined", ("undefined",), "Other"),
 )
 
+# One entry per way a site can lay out the text of a link: name -> (the link's
+# first line of text, HTML with {href} for the link's address). The link's
+# number belongs at the end of that first line, whatever the layout.
+LINK_LAYOUTS: dict[str, tuple[str, str]] = {
+    # A whole row is one link — the three most common applicant tracking systems:
+    "row-of-paragraphs": (          # Greenhouse
+        "Director, Support",
+        '<a href="{href}"><p>Director, Support</p><p>Bangalore, India</p></a>',
+    ),
+    "row-with-heading": (           # Ashby
+        "Account Executive",
+        '<a href="{href}"><div><h3>Account Executive</h3><div><p>GTM • Singapore • Full time</p></div></div></a>',
+    ),
+    "row-with-apply-button": (      # Lever: a button and the row share one address
+        "Business Partner",
+        '<div><a href="{href}">Apply</a></div>'
+        '<a href="{href}"><h5>Business Partner</h5><div><span>ON-SITE — FULL-TIME</span><span>LONDON</span></div></a>',
+    ),
+    # Other ways a link's text gets more than one line:
+    "line-break": ("Data Analyst", '<a href="{href}">Data Analyst<br>Remote</a>'),
+    "text-then-block": ("Field Engineer", '<a href="{href}">Field Engineer<div>Paris</div></a>'),
+    "flex-row": (
+        "Office Manager",
+        '<a href="{href}" style="display: flex; gap: 1em"><span>Office Manager</span><span>Oslo</span></a>',
+    ),
+    "preformatted": ("Tax Accountant", '<a href="{href}" style="white-space: pre-line">Tax Accountant\nMadrid</a>'),
+    "display-contents": (           # an element without a box of its own does not end the line
+        "Brand Writer",
+        '<a href="{href}"><span style="display: contents">Brand</span> <span>Writer</span><div>Wien</div></a>',
+    ),
+    "inline-blocks": (              # inline-level boxes stay on the line
+        "Support Lead Remote",
+        '<a href="{href}"><span style="display: inline-block">Support Lead</span> '
+        '<span style="display: inline-block">Remote</span><div>Kyiv</div></a>',
+    ),
+    "hidden-block-in-the-line": (   # nor does an element that is not displayed end it
+        "Night Auditor",
+        '<a href="{href}">Night<div style="display: none">Hidden shift</div> Auditor<div>Riga</div></a>',
+    ),
+    # Text in the link that is not rendered must not be taken for its first line:
+    "unrendered-text-first": (
+        "Legal Counsel",
+        '<a href="{href}"><span style="display: none">Hidden label</span>'
+        '<span style="visibility: hidden">Unseen label</span>'
+        '<svg width="8" height="8"><title>Icon label</title></svg>'
+        '<canvas width="8" height="8">Canvas fallback</canvas>'
+        "<div>Legal Counsel</div><div>Lyon</div></a>",
+    ),
+    # One line of text, in one piece or several: the number goes at its end.
+    "one-line": ("Sales Lead", '<a href="{href}">Sales Lead</a>'),
+    "one-line-in-parts": ("Staff Engineer", '<a href="{href}"><span>Staff</span> <b>Engineer</b></a>'),
+    # No text at all: the number is all there is.
+    "icon": ("", '<a href="{href}"><svg width="8" height="8"></svg></a>'),
+}
+
+
+def link_layout_path(name: str) -> str:
+    return f"/layout/{name}"
+
+
+def _row(job: Job) -> str:
+    """A posting as one link around the whole row, as Greenhouse and Ashby boards have it."""
+    e = html.escape
+    return f"""
+    <a class="row" href="/jobs/{job.id}">
+      <p class="title">{e(job.title)}</p>
+      <p class="where">{e(job.company)} · {e(job.location)}</p>
+    </a>"""
+
+
 DECOY_HIDDEN = "Hidden Decoy Engineer"
 DECOY_SCRIPT = "Script Decoy Engineer"
 
@@ -197,6 +267,7 @@ PAGINATION_STYLES = {
     "arrow-only": '<a href="/pagination/target">›</a>',
     "older": '<a href="/pagination/target">Older jobs</a>',
     "aria": '<a aria-label="Next page" href="/pagination/target"><svg width="8" height="8"></svg></a>',
+    "label-two-lines": '<a href="/pagination/target"><div>Next</div><div>page</div></a>',
     "custom": '<a class="pager-forward" href="/pagination/target">Mehr anzeigen</a>',
     # Things that must not be followed:
     "disabled": '<a rel="next" aria-disabled="true" href="/pagination/target">Next</a>',
@@ -244,6 +315,16 @@ class JobBoard:
             anchors = "".join(f'<a href="/l/{n}">link {n}</a> ' for n in range(count))
             repeats = '<a href="/l/0">again</a> <a href="/links?count=%d#top">here</a>' % count
             return 200, _page("Links", f"<h1>Links</h1><p>{anchors}</p><p>{repeats}</p>")
+        if path == "/rows":
+            # The same postings as /jobs, each as one link around its whole row.
+            rows = "".join(_row(job) for job in BOARD_JOBS)
+            return 200, _page("Open roles", f"<h1>Open roles</h1><h2>All teams</h2>{rows}")
+        if path == "/link-layouts":
+            sections = "".join(
+                f'<section id="{name}">{markup.format(href=link_layout_path(name))}</section>'
+                for name, (_, markup) in LINK_LAYOUTS.items()
+            )
+            return 200, _page("Link layouts", f"<h1>Link layouts</h1>{sections}")
         if path == "/moved":
             # A posting whose address redirects to its final one.
             return 302, "/jobs/2001"

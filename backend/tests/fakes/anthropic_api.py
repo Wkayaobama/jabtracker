@@ -100,6 +100,48 @@ def read_fixture_postings(text: str, *, first_only: bool = False) -> list[dict[s
     return jobs
 
 
+_LONE_MARKER = re.compile(r"^\[L(\d+)\]$")
+# "Northwind · Lisbon, Portugal"
+_ROW_META = re.compile(r"^(?P<company>[^·]+) · (?P<location>.+)$")
+
+
+def read_row_postings(text: str) -> list[dict[str, Any]]:
+    """Read a board of row links (``/rows``) the way a model reads: by lines.
+
+    A posting is a title line followed by a ``Company · Location`` line. Its
+    link number is the one on the title's line; failing that, a number
+    standing alone on the line above the title.
+
+    That second rule is not a guess. It is what Claude Haiku did, in four
+    independent readings of two real boards, with link numbers written on a
+    line of their own after each row: it took each number for the posting
+    below it (tests/live/readings). A reader like this keeps the page
+    function honest about *where* it writes a number.
+    """
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    jobs = []
+    for index, line in enumerate(lines):
+        meta = _ROW_META.match(line)
+        if not meta or index == 0:
+            continue
+        title, link_ref = lines[index - 1], None
+        marker = _LINK_MARKER.search(title)
+        if marker:
+            link_ref, title = int(marker.group(1)), title[: marker.start()]
+        elif index >= 2 and (above := _LONE_MARKER.match(lines[index - 2])):
+            link_ref = int(above.group(1))
+        job = {"title": title, "company": meta["company"].strip(), "location": meta["location"].strip(),
+               "category": "Other"}
+        if link_ref is not None:
+            job["link_ref"] = link_ref
+        jobs.append(job)
+    return jobs
+
+
+def row_reader(request_body: dict[str, Any]) -> dict[str, Any]:
+    return tool_reply(read_row_postings(page_text_of(request_body)))
+
+
 def tool_reply(jobs: list[Any], *, stop_reason: str = "tool_use") -> dict[str, Any]:
     return _message(
         [{"type": "tool_use", "id": "toolu_fake", "name": TOOL_NAME, "input": {"jobs": jobs}}],
