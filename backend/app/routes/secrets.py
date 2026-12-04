@@ -1,66 +1,53 @@
-"""Secrets vault — lightweight encrypted key-value store.
+"""Secrets vault — write-only encrypted key-value store.
 
-Every secret is stored as a Fernet-encrypted blob in the `secrets`
-collection. The encryption key is derived from VAULT_SEED (a dedicated
-env var the operator generates once). It is NOT derived from the
-Anthropic or Apify keys so those can rotate without destroying the
-vault.
+Values are encrypted by `app.vault` and resolved server-side when the
+backend needs them. A client can store, replace, list (names only) and
+delete secrets, but no route ever returns a stored value.
+
+Only names the backend actually reads can be stored (``USED_SECRETS``): a
+secret saved under any other name would sit there doing nothing while its
+owner believed it was configured.
 
 Routes
 ------
-POST   /api/secrets                 Store or update a secret
-GET    /api/secrets                 List all secrets (names + masked values)
-GET    /api/secrets/{name}/value    Return the decrypted value (runtime fetch)
-DELETE /api/secrets/{name}          Remove a secret
+POST   /api/secrets            Store or replace a secret
+GET    /api/secrets            List stored secrets (names and timestamps)
+GET    /api/secrets/names      The names that can be stored, and what each is for
+DELETE /api/secrets/{name}     Remove a secret
 """
-import base64
-import hashlib
-from datetime import datetime
+import re
 
-from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from app.config import settings
+from app import vault
+from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/secrets", tags=["secrets"])
 
+MASK = "••••••••"  # fixed length so the response leaks nothing about the value
 
-def _fernet() -> Fernet:
-    """Derive a stable Fernet key from VAULT_SEED.
+# name -> what the backend uses it for.
+USED_SECRETS = {
+    "APIFY_TOKEN": (
+        "Apify API token, used to fetch job boards. Ignored while APIFY_TOKEN "
+        "is also set in .env (the environment wins)."
+    ),
+}
+_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
-    Refuses to operate on an empty seed — otherwise the derived key
-    would be identical across every deployment of this scaffold.
-    """
-    if not settings.vault_seed.strip():
+
+def normalize_name(raw: str) -> str:
+    name = (raw or "").strip().upper().replace(" ", "_")
+    if not _NAME_RE.match(name):
         raise HTTPException(
-            500,
+            400,
             detail=(
-                "VAULT_SEED is not set. Generate one with "
-                "`python -c \"import secrets; print(secrets.token_urlsafe(32))\"` "
-                "and add it to .env before using the secrets vault."
+                "variable_name must start with a letter and contain only "
+                "letters, digits and underscores (max 64 characters)."
             ),
         )
-    raw = hashlib.sha256(
-        f"jabtracker_vault_v1:{settings.vault_seed}".encode()
-    ).digest()
-    return Fernet(base64.urlsafe_b64encode(raw))
-
-
-def _encrypt(value: str) -> str:
-    return _fernet().encrypt(value.encode()).decode()
-
-
-def _decrypt(token: str) -> str:
-    try:
-        return _fernet().decrypt(token.encode()).decode()
-    except InvalidToken:
-        raise HTTPException(500, detail="Failed to decrypt secret — key mismatch.")
-
-
-def _mask(_: str) -> str:
-    """Fixed-length bullet mask so callers can't infer value length."""
-    return "••••••••"
+    return name
 
 
 class SecretUpsert(BaseModel):
@@ -73,74 +60,75 @@ class SecretOut(BaseModel):
     masked_value: str
     created_at: str
     updated_at: str
+    # False for names saved by an older version that nothing reads.
+    used: bool = True
 
 
 @router.post("", status_code=201)
 async def upsert_secret(body: SecretUpsert, request: Request):
     """Store or overwrite a secret by variable name."""
-    name = body.variable_name.strip().upper().replace(" ", "_")
-    if not name:
-        raise HTTPException(400, detail="variable_name must not be empty.")
-    if not body.value.strip():
+    name = normalize_name(body.variable_name)
+    if name not in USED_SECRETS:
+        raise HTTPException(
+            400,
+            detail=(
+                f"'{name}' is not a secret this app reads, so storing it would have no "
+                f"effect. Names that can be stored here: {', '.join(USED_SECRETS)}. "
+                "Everything else (ANTHROPIC_API_KEY, API_TOKEN, …) is set in .env."
+            ),
+        )
+    value = body.value.strip()
+    if not value:
         raise HTTPException(400, detail="value must not be empty.")
 
+    try:
+        encrypted = vault.encrypt(value)
+    except vault.VaultNotConfigured as exc:
+        raise HTTPException(503, detail=str(exc)) from exc
+
     db = request.app.state.db
-    now = datetime.utcnow().isoformat() + "Z"
-    encrypted = _encrypt(body.value.strip())
-
-    existing = await db.secrets.find_one({"variable_name": name})
-    if existing:
-        await db.secrets.update_one(
-            {"variable_name": name},
-            {"$set": {"encrypted_value": encrypted, "updated_at": now}},
-        )
-    else:
-        await db.secrets.insert_one(
-            {
-                "variable_name": name,
-                "encrypted_value": encrypted,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
-
-    return {"variable_name": name, "masked_value": _mask(body.value), "updated_at": now}
+    now = utcnow().isoformat()
+    await db.secrets.update_one(
+        {"variable_name": name},
+        {
+            "$set": {"encrypted_value": encrypted, "updated_at": now},
+            "$setOnInsert": {"created_at": now},
+        },
+        upsert=True,
+    )
+    return {"variable_name": name, "masked_value": MASK, "updated_at": now}
 
 
 @router.get("")
 async def list_secrets(request: Request):
-    """Return all stored secrets with masked values (never raw values)."""
+    """Return stored secret names with a fixed mask — never the values."""
     db = request.app.state.db
     results = []
-    async for doc in db.secrets.find({}, {"encrypted_value": 0}):
+    async for doc in db.secrets.find({}, {"encrypted_value": 0}).sort("variable_name", 1):
         results.append(
             SecretOut(
                 variable_name=doc["variable_name"],
-                masked_value=_mask(""),
+                masked_value=MASK,
                 created_at=doc.get("created_at", ""),
                 updated_at=doc.get("updated_at", ""),
+                used=doc["variable_name"] in USED_SECRETS,
             )
         )
     return results
 
 
-@router.get("/{name}/value")
-async def get_secret_value(name: str, request: Request):
-    """Return the decrypted value for a secret."""
-    db = request.app.state.db
-    doc = await db.secrets.find_one({"variable_name": name.upper()})
-    if not doc:
-        raise HTTPException(404, detail=f"Secret '{name}' not found.")
-    return {
-        "variable_name": doc["variable_name"],
-        "value": _decrypt(doc["encrypted_value"]),
-    }
+@router.get("/names")
+async def list_usable_names():
+    """The secrets this app reads, and what each one is for."""
+    return [{"variable_name": name, "purpose": purpose} for name, purpose in USED_SECRETS.items()]
 
 
 @router.delete("/{name}", status_code=204)
 async def delete_secret(name: str, request: Request):
     """Permanently delete a secret."""
     db = request.app.state.db
-    result = await db.secrets.delete_one({"variable_name": name.upper()})
+    # Match the stored name as-is (not re-validated) so that any secret the
+    # list shows can always be removed, including ones saved by older versions.
+    result = await db.secrets.delete_one({"variable_name": name.strip().upper()})
     if result.deleted_count == 0:
         raise HTTPException(404, detail=f"Secret '{name}' not found.")

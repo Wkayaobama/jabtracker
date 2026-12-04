@@ -1,0 +1,35 @@
+# Direct runtime dependencies. This is the file to edit.
+#
+# requirements.txt is the lock generated from it (every transitive package
+# pinned, with hashes) and is what Docker and CI install. After editing here,
+# regenerate both locks from this directory:
+#
+#   uv pip compile requirements.in --universal --python-version 3.12 \
+#       --generate-hashes -o requirements.txt
+#   uv pip compile requirements-dev.in --universal --python-version 3.12 \
+#       --generate-hashes -o requirements-dev.txt
+#
+# (add --upgrade-package <name> to move a single package)
+
+uvicorn[standard]==0.32.1
+pydantic-settings==2.6.1
+httpx==0.27.2
+anthropic==0.42.0
+
+# Was 1.8.1, which declares "apify-shared>=1.1.2" with no upper bound: a fresh
+# install resolved apify-shared 2.x, whose API apify-client 1.x cannot import,
+# and the backend failed at startup. 1.12.2 is the final 1.x release and
+# declares "apify-shared<2.0.0" itself; the lock pins the exact version.
+apify-client==1.12.2
+
+# Moved off releases with published advisories (pip-audit reported 92 across
+# the previous pins and what they resolved to). fastapi 0.115.5 capped
+# starlette below 0.42 and motor 3.6.0 capped pymongo below 4.10, so both
+# move too; pymongo is listed because the app imports `bson` directly.
+fastapi==0.161.1
+starlette==1.10.0
+motor==3.7.1
+pymongo==4.18.3
+pypdf==6.21.4
+python-multipart==0.0.32
+cryptography==50.0.2

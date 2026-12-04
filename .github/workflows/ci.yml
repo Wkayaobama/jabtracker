@@ -1,0 +1,227 @@
+name: CI
+
+# Every push and pull request. Make the "CI passed" job a required status
+# check in the branch protection rules to keep broken changes off main.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Must match backend/Dockerfile (tests/test_ci_config.py checks that).
+  PYTHON_VERSION: "3.12"
+  # Must match frontend/Dockerfile.
+  NODE_VERSION: "22"
+
+jobs:
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # Locked install: fails if package.json and package-lock.json disagree.
+      - run: npm ci
+      # Type-check (tsc -b) and production build.
+      - run: npm run build
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_MONGO_URL: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # Locked install: every package pinned and hash-checked.
+      - name: Install backend dependencies
+        working-directory: backend
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+
+      - name: Backend imports
+        working-directory: backend
+        run: python -c "import app.main; print('app.main imports')"
+
+      - name: Install Chromium for the browser tests
+        working-directory: backend
+        run: python -m playwright install --with-deps chromium
+
+      # The UI tests drive the production build of the frontend.
+      - name: Build the frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run the test suite
+        working-directory: backend
+        env:
+          # A missing frontend build or browser is an error here, not a skip.
+          REQUIRE_UI_TESTS: "1"
+        run: python -m pytest
+
+  regression-guards:
+    name: Known bugs stay caught
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_MONGO_URL: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install backend dependencies
+        working-directory: backend
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      # Reintroduces the scheduler import bug, the wrong Apify context and
+      # unauthenticated/plaintext secret access, one at a time, and requires
+      # the tests to fail for each.
+      - run: python backend/scripts/check_regression_guards.py
+
+  containers:
+    name: Container build and startup
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      # The documented setup, nothing more: copy the template, fill in the
+      # four required values, start the stack. (The two service keys are
+      # placeholders: nothing in CI calls Apify or Anthropic.)
+      - name: Create .env as the README describes
+        run: |
+          cp .env.example .env
+          token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          seed="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          sed -i "s|^API_TOKEN=.*|API_TOKEN=${token}|" .env
+          sed -i "s|^VAULT_SEED=.*|VAULT_SEED=${seed}|" .env
+          sed -i "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=sk-ant-ci-placeholder|" .env
+          sed -i "s|^APIFY_TOKEN=.*|APIFY_TOKEN=apify_api_ci_placeholder|" .env
+          echo "API_TOKEN=${token}" >> "$GITHUB_ENV"
+          echo "::add-mask::${token}"
+          echo "::add-mask::${seed}"
+
+      - name: Build images without cache
+        run: docker compose build --no-cache
+
+      - name: Start the stack and wait for it to be healthy
+        run: docker compose up -d --wait --wait-timeout 240
+
+      - name: Backend is ready
+        run: |
+          curl --fail --silent --show-error http://127.0.0.1:8000/api/ready
+          echo
+
+      - name: API requires the token, also through the frontend
+        run: |
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/api/secrets)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5173/api/secrets)" = "401"
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${API_TOKEN}" http://127.0.0.1:5173/api/auth/check)" = "200"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5173/)" = "200"
+
+      - name: Configuration is reported as complete
+        run: |
+          docker compose logs backend | grep -F "Configuration: complete"
+          curl --fail --silent -H "Authorization: Bearer ${API_TOKEN}" http://127.0.0.1:8000/api/config/status \
+            | python3 -c 'import json, sys; report = json.load(sys.stdin); print(report["checks"]); assert report["ready_to_scan"] is True'
+
+      # The README's backup and restore, on real data: add a target, back up,
+      # delete it, restore, and it has to be there again.
+      - name: Backup and restore round trip
+        run: |
+          auth="Authorization: Bearer ${API_TOKEN}"
+          api=http://127.0.0.1:8000
+          curl --fail --silent -X POST -H "$auth" -H "Content-Type: application/json" \
+            -d '{"url": "https://jobs.example.com/careers", "name": "Backup check"}' "$api/api/targets" > target.json
+          id="$(python3 -c 'import json; print(json.load(open("target.json"))["id"])')"
+          scripts/backup.sh backups/ci.archive.gz
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "$auth" "$api/api/targets/$id")" = "204"
+          test "$(curl --fail --silent -H "$auth" "$api/api/targets")" = "[]"
+          RESTORE_YES=1 scripts/restore.sh backups/ci.archive.gz
+          docker compose up -d --wait --wait-timeout 120
+          curl --fail --silent -H "$auth" "$api/api/targets" \
+            | python3 -c 'import json, sys; names = [t["name"] for t in json.load(sys.stdin)]; print(names); assert names == ["Backup check"]'
+
+      - name: Ports are published on loopback only
+        run: |
+          docker compose ps --format json | python3 -c '
+          import json, sys
+          raw = sys.stdin.read().strip()
+          services = json.loads(raw) if raw.startswith("[") else [json.loads(line) for line in raw.splitlines()]
+          published = {}
+          for service in services:
+              for port in service.get("Publishers") or []:
+                  if port.get("PublishedPort"):
+                      published.setdefault(service["Service"], set()).add(port["URL"])
+          print(published)
+          assert published == {"backend": {"127.0.0.1"}, "frontend": {"127.0.0.1"}}, published
+          '
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail 200
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
+
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [frontend, backend, regression-guards, containers]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to have succeeded
+        run: |
+          results='${{ toJSON(needs.*.result) }}'
+          echo "$results"
+          echo "$results" | python3 -c 'import json, sys; sys.exit(0 if all(r == "success" for r in json.load(sys.stdin)) else 1)'

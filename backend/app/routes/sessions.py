@@ -52,6 +52,8 @@ async def session_stats(request: Request):
     db = request.app.state.db
     total = await db.agent_sessions.count_documents({})
     completed = await db.agent_sessions.count_documents({"status": "completed"})
+    # Stored results, but something was left out (a limit, a failed page).
+    partial = await db.agent_sessions.count_documents({"status": "partial"})
     errors = await db.agent_sessions.count_documents({"status": "error"})
     cron_runs = await db.agent_sessions.count_documents({"triggered_by": "cron"})
     manual_runs = await db.agent_sessions.count_documents({"triggered_by": "manual"})
@@ -64,6 +66,7 @@ async def session_stats(request: Request):
     return {
         "total": total,
         "completed": completed,
+        "partial": partial,
         "errors": errors,
         "cron_runs": cron_runs,
         "manual_runs": manual_runs,

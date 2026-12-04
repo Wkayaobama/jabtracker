@@ -23,6 +23,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -97,7 +98,7 @@ function AgentPromptCard() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch('/api/agent-config');
+        const res = await apiFetch('/api/agent-config');
         if (!res.ok) throw new Error(await res.text());
         const data: AgentConfig = await res.json();
         setConfig(data);
@@ -142,7 +143,7 @@ function AgentPromptCard() {
     setSaveError(null);
     setSaveSuccess(false);
     try {
-      const res = await fetch('/api/agent-config', {
+      const res = await apiFetch('/api/agent-config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -173,7 +174,7 @@ function AgentPromptCard() {
     setSaveError(null);
     setSaveSuccess(false);
     try {
-      const res = await fetch('/api/agent-config/reset', { method: 'POST' });
+      const res = await apiFetch('/api/agent-config/reset', { method: 'POST' });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.detail || 'Reset failed.');
@@ -247,6 +248,10 @@ function AgentPromptCard() {
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
               />
+              <p className="text-xs text-muted-foreground">
+                Added to the prompt of every scan, for every source. A source’s own goal
+                (below) is added after it.
+              </p>
             </div>
 
             {/* Domain Focus Tags */}
@@ -375,7 +380,7 @@ function TargetGoalRow({ target, onSaved }: TargetRowProps) {
     setError(null);
     setSuccess(false);
     try {
-      const res = await fetch(`/api/targets/${target.id}`, {
+      const res = await apiFetch(`/api/targets/${target.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ goal: goalValue }),
@@ -462,7 +467,7 @@ function TargetGoalsCard() {
   useEffect(() => {
     (async () => {
       try {
-        const res = await fetch('/api/targets');
+        const res = await apiFetch('/api/targets');
         if (!res.ok) throw new Error(await res.text());
         const data: ScrapeTarget[] = await res.json();
         setTargets(data);

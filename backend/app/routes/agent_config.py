@@ -4,11 +4,12 @@ One singleton document (_id="default") is stored in the agent_config
 collection. The scraper reads it at run-time so prompt changes take
 effect immediately on the next scan.
 """
-from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
+
+from app.timeutil import utcnow
 
 router = APIRouter(prefix="/api/agent-config", tags=["agent-config"])
 
@@ -75,7 +76,7 @@ async def get_config(request: Request):
 @router.put("")
 async def update_config(body: AgentConfigUpdate, request: Request):
     db = request.app.state.db
-    now = datetime.utcnow()
+    now = utcnow()
     update: dict = {"updated_at": now}
 
     if body.system_prompt is not None:

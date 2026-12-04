@@ -2,6 +2,7 @@
 .appbuilder/
 node_modules
 dist
+*.tsbuildinfo
 __pycache__
 *.pyc
 .venv
@@ -28,3 +29,9 @@ service-account*.json
 .mypy_cache/
 .ruff_cache/
 *.log
+
+# Database backups made by scripts/backup.sh (they contain your data)
+backups/
+
+# Output of live test runs (reports, screenshots, call ledgers)
+backend/tests/live/runs/

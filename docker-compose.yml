@@ -1,15 +1,20 @@
 services:
   frontend:
     build: ./frontend
+    restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-5173}:5173"
+      # Published on loopback only. Set BIND_ADDRESS in .env to expose the
+      # app to other machines — do that only behind TLS and with a strong
+      # API_TOKEN.
+      - "${BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-5173}:5173"
     volumes:
       - ./frontend:/app
       - frontend-node-modules:/app/node_modules
     environment:
       - CHOKIDAR_USEPOLLING=true
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -20,20 +25,56 @@ services:
 
   backend:
     build: ./backend
+    # Scheduled collection only happens while this is running, so bring it
+    # back after a crash or a reboot. On restart it releases whatever the
+    # previous process was scraping.
+    restart: unless-stopped
+    # Time for running scrapes to stop their Apify runs and record that they
+    # were interrupted (SHUTDOWN_GRACE_SECONDS, default 10) before Docker kills it.
+    stop_grace_period: 30s
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./backend/app:/app/app
+    # Development convenience: restart on source changes. The image itself
+    # runs without --reload.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     environment:
+      # Every backend setting documented in the README is passed through here;
+      # one that is not listed would be silently ignored inside the container.
+      # An empty value means "use the default" (see backend/app/config.py),
+      # so the defaults live in one place only.
       - PROJECT_NAME=${PROJECT_ID:-jabtracker}
       - MONGO_URL=mongodb://mongo:27017
       - MONGO_DB=${MONGO_DB:-jabtracker}
+      - LOG_LEVEL=${LOG_LEVEL:-}
+      # Access and credentials
+      - API_TOKEN=${API_TOKEN:-}
+      - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
-      - AI_MODEL=${AI_MODEL:-claude-sonnet-4-6}
+      - AI_MODEL=${AI_MODEL:-}
       - APIFY_TOKEN=${APIFY_TOKEN:-}
       - VAULT_SEED=${VAULT_SEED:-}
+      # Crawl and spending limits ("What gets collected" in the README)
+      - MAX_PAGES_PER_SCRAPE=${MAX_PAGES_PER_SCRAPE:-}
+      - MAX_EXTRACTION_CALLS_PER_SCRAPE=${MAX_EXTRACTION_CALLS_PER_SCRAPE:-}
+      - DAILY_PAGE_BUDGET=${DAILY_PAGE_BUDGET:-}
+      - DAILY_EXTRACTION_CALL_BUDGET=${DAILY_EXTRACTION_CALL_BUDGET:-}
+      - EXTRACTION_CHUNK_CHARS=${EXTRACTION_CHUNK_CHARS:-}
+      - APIFY_RUN_TIMEOUT_SECS=${APIFY_RUN_TIMEOUT_SECS:-}
+      - APIFY_MEMORY_MBYTES=${APIFY_MEMORY_MBYTES:-}
+      # Tracking ("How jobs are tracked over time")
+      - INACTIVE_AFTER_MISSED_RUNS=${INACTIVE_AFTER_MISSED_RUNS:-}
+      # Scheduling and recovery
+      - SCHEDULER_TICK_SECONDS=${SCHEDULER_TICK_SECONDS:-}
+      - MAX_CONCURRENT_SCRAPES=${MAX_CONCURRENT_SCRAPES:-}
+      - SCRAPE_DEADLINE_SECONDS=${SCRAPE_DEADLINE_SECONDS:-}
+      - SCRAPE_HEARTBEAT_SECONDS=${SCRAPE_HEARTBEAT_SECONDS:-}
+      - SCRAPE_STALE_AFTER_SECONDS=${SCRAPE_STALE_AFTER_SECONDS:-}
+      - SHUTDOWN_GRACE_SECONDS=${SHUTDOWN_GRACE_SECONDS:-}
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
     deploy:
       resources:
         limits:
@@ -44,8 +85,17 @@ services:
 
   mongo:
     image: mongo:7
+    restart: unless-stopped
+    # No published ports: MongoDB runs without authentication and must only
+    # be reachable from the backend over the compose network.
     volumes:
       - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
     deploy:
       resources:
         limits:

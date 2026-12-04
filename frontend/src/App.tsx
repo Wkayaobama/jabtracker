@@ -1,6 +1,9 @@
-import { useState } from 'react';
-import { Activity, Bot, Briefcase, Clock, FileText, Globe, KeyRound, Radar } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Activity, Bot, Briefcase, Clock, FileText, Globe, KeyRound, Lock, Radar } from 'lucide-react';
 
+import ConfigBanner from '@/components/ConfigBanner';
+import TokenGate from '@/components/TokenGate';
+import { clearToken, getToken, onUnauthorized } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import AgentConfigPage from '@/pages/AgentConfigPage';
 import DocumentsPage from '@/pages/DocumentsPage';
@@ -33,6 +36,43 @@ const HERO: Record<Tab, { title: string; sub: string }> = {
 };
 
 export default function App() {
+  const [unlocked, setUnlocked] = useState<boolean>(() => getToken() !== null);
+  const [gateNotice, setGateNotice] = useState<string | null>(null);
+
+  // Any request the backend rejects with 401 sends us back to the gate.
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        setGateNotice('Your API token is no longer accepted. Enter it again.');
+        setUnlocked(false);
+      }),
+    [],
+  );
+
+  if (!unlocked) {
+    return (
+      <TokenGate
+        notice={gateNotice}
+        onUnlocked={() => {
+          setGateNotice(null);
+          setUnlocked(true);
+        }}
+      />
+    );
+  }
+
+  return (
+    <Shell
+      onLock={() => {
+        clearToken();
+        setGateNotice(null);
+        setUnlocked(false);
+      }}
+    />
+  );
+}
+
+function Shell({ onLock }: { onLock: () => void }) {
   const [tab, setTab] = useState<Tab>('feed');
   const [docsJobFilter, setDocsJobFilter] = useState<string | null>(null);
 
@@ -55,7 +95,7 @@ export default function App() {
               </div>
               <span className="font-semibold text-sm tracking-tight">HR Scout</span>
             </div>
-            <nav className="flex items-center gap-0.5 overflow-x-auto">
+            <nav className="flex min-w-0 flex-1 items-center justify-end gap-0.5 overflow-x-auto">
               {TABS.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -72,6 +112,14 @@ export default function App() {
                 </button>
               ))}
             </nav>
+            <button
+              onClick={onLock}
+              aria-label="Lock"
+              title="Lock — forget the API token in this browser"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <Lock className="h-4 w-4" />
+            </button>
           </div>
         </div>
       </header>
@@ -84,6 +132,7 @@ export default function App() {
       </div>
 
       <main className="container mx-auto max-w-5xl px-6 pb-16">
+        <ConfigBanner />
         {tab === 'feed'     && <JobFeedPage onOpenDocs={handleOpenDocs} />}
         {tab === 'targets'  && <TargetsPage />}
         {tab === 'agent'    && <AgentConfigPage />}

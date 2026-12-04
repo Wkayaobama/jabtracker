@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Globe,
+  Info,
   Loader2,
   Pencil,
   Play,
   Plus,
   RefreshCw,
-  ShieldAlert,
   Target,
   Trash2,
   X,
@@ -22,7 +23,9 @@ import {
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { cn } from '@/lib/utils';
+import { cn, httpUrl } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
+import { useConfigStatus } from '@/components/ConfigBanner';
 
 interface ScrapeTarget {
   id: string;
@@ -34,15 +37,30 @@ interface ScrapeTarget {
   cron_enabled: boolean;
   cron_interval_minutes: number;
   cron_next_run: string | null;
-  status: 'idle' | 'running' | 'completed' | 'error';
+  status: 'idle' | 'running' | 'completed' | 'partial' | 'error';
   scrape_count: number;
   job_count: number;
+  inactive_job_count: number;
   last_scraped_at: string | null;
   last_error: string | null;
+  last_notices: string[];
   created_at: string;
+  target_type: TargetType;
+  max_pages: number;
+  detail_url_pattern: string;
+  max_detail_pages: number;
+  next_page_selector: string;
 }
 
+type TargetType = 'single_page' | 'paginated';
+
 interface CronInterval { minutes: number; label: string; }
+
+interface TargetTypes {
+  types: { value: TargetType; label: string }[];
+  defaults: { target_type: TargetType; max_pages: number; max_detail_pages: number };
+  limits: { max_pages_per_scrape: number };
+}
 
 interface FormState {
   url: string;
@@ -52,24 +70,23 @@ interface FormState {
   active: boolean;
   cron_enabled: boolean;
   cron_interval_minutes: number;
-}
-
-interface ApifyStatus {
-  configured: boolean;
-  source: 'env' | 'vault' | null;
-}
-
-interface RevokeResult {
-  ok: boolean;
-  revoked: string[];
-  skipped: string[];
-  message: string;
-  note?: string;
+  target_type: TargetType;
+  max_pages: number;
+  detail_url_pattern: string;
+  max_detail_pages: number;
+  next_page_selector: string;
 }
 
 const defaultForm: FormState = {
   url: '', name: '', description: '', goal: '',
   active: true, cron_enabled: false, cron_interval_minutes: 1440,
+  target_type: 'single_page', max_pages: 10,
+  detail_url_pattern: '', max_detail_pages: 25, next_page_selector: '',
+};
+
+const TYPE_HELP: Record<TargetType, string> = {
+  single_page: 'Only this URL is loaded.',
+  paginated: 'Follows the page’s “next” link, page after page, up to the limit below.',
 };
 
 function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
@@ -97,6 +114,7 @@ function StatusBadge({ status }: { status: ScrapeTarget['status'] }) {
     idle: { label: 'Idle', icon: Clock, cls: 'bg-muted text-muted-foreground' },
     running: { label: 'Scanning…', icon: Loader2, cls: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400' },
     completed: { label: 'Done', icon: CheckCircle2, cls: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' },
+    partial: { label: 'Partial', icon: AlertTriangle, cls: 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400' },
     error: { label: 'Error', icon: AlertCircle, cls: 'bg-destructive/10 text-destructive' },
   } as const;
   const { label, icon: Icon, cls } = map[status] ?? map.idle;
@@ -136,34 +154,29 @@ export default function TargetsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [scrapingIds, setScrapingIds] = useState<Set<string>>(new Set());
 
-  const [maxItems, setMaxItems] = useState<string>('50');
-  const [apifyStatus, setApifyStatus] = useState<ApifyStatus | null>(null);
-  const [confirmRevoke, setConfirmRevoke] = useState(false);
-  const [revoking, setRevoking] = useState(false);
-  const [revokeResult, setRevokeResult] = useState<RevokeResult | null>(null);
+  const [targetTypes, setTargetTypes] = useState<TargetTypes | null>(null);
+  // What is missing is explained by the banner at the top of every page;
+  // here it only decides whether the Scan buttons can be pressed.
+  const config = useConfigStatus();
+  const canScan = !!config?.ready_to_scan;
 
   const fetchTargets = async () => {
     try {
-      const res = await fetch('/api/targets');
+      const res = await apiFetch('/api/targets');
       if (res.ok) setTargets(await res.json());
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchApifyStatus = async () => {
-    try {
-      const res = await fetch('/api/scraper/apify-status');
-      if (res.ok) setApifyStatus(await res.json());
-    } catch { /* non-fatal */ }
-  };
-
   useEffect(() => {
     fetchTargets();
-    fetchApifyStatus();
-    fetch('/api/targets/cron-intervals')
+    apiFetch('/api/targets/cron-intervals')
       .then((r) => r.ok ? r.json() : [])
       .then(setIntervals);
+    apiFetch('/api/targets/types')
+      .then((r) => r.ok ? r.json() : null)
+      .then(setTargetTypes);
     const id = setInterval(fetchTargets, 3000);
     return () => clearInterval(id);
   }, []);
@@ -173,7 +186,11 @@ export default function TargetsPage() {
     setEditId(t.id);
     setForm({ url: t.url, name: t.name, description: t.description, goal: t.goal || '',
       active: t.active, cron_enabled: t.cron_enabled || false,
-      cron_interval_minutes: t.cron_interval_minutes || 1440 });
+      cron_interval_minutes: t.cron_interval_minutes || 1440,
+      target_type: t.target_type || 'single_page', max_pages: t.max_pages || 10,
+      detail_url_pattern: t.detail_url_pattern || '',
+      max_detail_pages: t.max_detail_pages ?? 25,
+      next_page_selector: t.next_page_selector || '' });
     setFormError(null); setShowForm(true);
   };
   const closeForm = () => { setShowForm(false); setEditId(null); setForm(defaultForm); setFormError(null); };
@@ -185,8 +202,15 @@ export default function TargetsPage() {
     try {
       const method = editId ? 'PUT' : 'POST';
       const url = editId ? `/api/targets/${editId}` : '/api/targets';
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
-      if (!res.ok) { const err = await res.json(); throw new Error(err.detail || 'Request failed'); }
+      const res = await apiFetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+      if (!res.ok) {
+        const err = await res.json();
+        // 422 carries a list of problems, one per field.
+        const detail = Array.isArray(err.detail)
+          ? err.detail.map((d: { msg?: string }) => (d.msg || '').replace(/^Value error, /, '')).join(' ')
+          : err.detail;
+        throw new Error(detail || 'Request failed');
+      }
       closeForm(); fetchTargets();
     } catch (e: unknown) {
       setFormError(e instanceof Error ? e.message : 'An error occurred.');
@@ -195,19 +219,13 @@ export default function TargetsPage() {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this target and all its job postings?')) return;
-    await fetch(`/api/targets/${id}`, { method: 'DELETE' }); fetchTargets();
+    await apiFetch(`/api/targets/${id}`, { method: 'DELETE' }); fetchTargets();
   };
-
-  const scrapePayload = () => ({ max_items: Math.max(1, parseInt(maxItems || '50', 10) || 50) });
 
   const handleScrape = async (id: string) => {
     setScrapingIds((s) => new Set(s).add(id));
     try {
-      const res = await fetch(`/api/scraper/run/${id}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(scrapePayload()),
-      });
+      const res = await apiFetch(`/api/scraper/run/${id}`, { method: 'POST' });
       if (!res.ok) { const err = await res.json(); alert(err.detail || 'Scrape failed to start.'); }
       else fetchTargets();
     } finally {
@@ -216,34 +234,9 @@ export default function TargetsPage() {
   };
 
   const handleScrapeAll = async () => {
-    const res = await fetch('/api/scraper/run-all', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(scrapePayload()),
-    });
+    const res = await apiFetch('/api/scraper/run-all', { method: 'POST' });
     if (!res.ok) { const err = await res.json(); alert(err.detail || 'Scan-all failed.'); }
     fetchTargets();
-  };
-
-  const handleRevoke = async () => {
-    setRevoking(true);
-    setRevokeResult(null);
-    try {
-      const res = await fetch('/api/admin/revoke-keys', { method: 'POST' });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.detail || 'Revoke failed');
-      setRevokeResult(body as RevokeResult);
-    } catch (e: unknown) {
-      setRevokeResult({
-        ok: false,
-        revoked: [],
-        skipped: [],
-        message: e instanceof Error ? e.message : 'Revoke failed.',
-      });
-    } finally {
-      setRevoking(false);
-      setConfirmRevoke(false);
-    }
   };
 
   const fmt = (iso: string | null) => iso
@@ -255,20 +248,6 @@ export default function TargetsPage() {
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Apify status banner */}
-      {apifyStatus && !apifyStatus.configured && (
-        <Card className="border-destructive/50 bg-destructive/5">
-          <CardContent className="p-3 flex items-center gap-2 text-sm">
-            <AlertCircle className="h-4 w-4 text-destructive shrink-0" />
-            <span>
-              Apify token not configured — scraping is disabled. Set{' '}
-              <code className="font-mono">APIFY_TOKEN</code> in <code>.env</code> or add it
-              under that name on the <strong>Secrets</strong> tab.
-            </span>
-          </CardContent>
-        </Card>
-      )}
-
       {/* Header + actions */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
@@ -278,25 +257,13 @@ export default function TargetsPage() {
           </p>
         </div>
         <div className="flex gap-2 items-end flex-wrap">
-          <div className="flex items-end gap-2">
-            <div className="space-y-1">
-              <Label htmlFor="max-items" className="text-xs">Max items</Label>
-              <Input
-                id="max-items"
-                type="number"
-                min={1}
-                className="h-8 w-20"
-                value={maxItems}
-                onChange={(e) => setMaxItems(e.target.value)}
-              />
-            </div>
-          </div>
           {targets.some((t) => t.active) && (
             <Button
               variant="outline"
               size="sm"
               onClick={handleScrapeAll}
-              disabled={!apifyStatus?.configured}
+              disabled={!canScan}
+              title={canScan ? undefined : 'Finish the setup shown at the top of the page first'}
             >
               <RefreshCw className="h-4 w-4 mr-1.5" />Scan All
             </Button>
@@ -304,82 +271,8 @@ export default function TargetsPage() {
           <Button size="sm" onClick={openAdd}>
             <Plus className="h-4 w-4 mr-1.5" />Add URL
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-destructive hover:bg-destructive/10"
-            onClick={() => setConfirmRevoke(true)}
-            disabled={revoking}
-          >
-            <ShieldAlert className="h-4 w-4 mr-1.5" />
-            Revoke All Keys
-          </Button>
         </div>
       </div>
-
-      {/* Revoke confirmation + result */}
-      {confirmRevoke && (
-        <Card className="border-destructive/40">
-          <CardContent className="p-4 space-y-3">
-            <div className="flex items-start gap-2">
-              <ShieldAlert className="h-4 w-4 text-destructive mt-0.5" />
-              <div className="text-sm">
-                <div className="font-medium">Revoke all stored session keys?</div>
-                <p className="text-muted-foreground mt-1">
-                  Clears any deployment / session / OAuth tokens and GitHub entries from
-                  the database. The Apify token and your git remote credentials are
-                  intentionally preserved.
-                </p>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setConfirmRevoke(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                className="text-destructive hover:bg-destructive/10"
-                onClick={handleRevoke}
-                disabled={revoking}
-              >
-                {revoking && <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />}
-                Confirm Revoke
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-      {revokeResult && (
-        <Card className={cn(revokeResult.ok ? 'border-green-400/40' : 'border-destructive/40')}>
-          <CardContent className="p-4 text-sm space-y-2">
-            <div className="flex items-start gap-2">
-              {revokeResult.ok ? (
-                <CheckCircle2 className="h-4 w-4 text-green-600 mt-0.5" />
-              ) : (
-                <AlertCircle className="h-4 w-4 text-destructive mt-0.5" />
-              )}
-              <div className="flex-1">
-                <div className="font-medium">{revokeResult.message}</div>
-                {revokeResult.revoked.length > 0 && (
-                  <ul className="mt-1 text-muted-foreground list-disc list-inside">
-                    {revokeResult.revoked.map((r) => <li key={r}>{r}</li>)}
-                  </ul>
-                )}
-                {revokeResult.note && (
-                  <p className="text-xs text-muted-foreground mt-2">{revokeResult.note}</p>
-                )}
-              </div>
-              <button
-                onClick={() => setRevokeResult(null)}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       {/* Form */}
       {showForm && (
@@ -420,6 +313,74 @@ export default function TargetsPage() {
                   Injected into the AI prompt to focus extraction for this source.
                 </p>
               </div>
+
+              <fieldset className="rounded-lg border border-border/60 p-4 space-y-3">
+                <legend className="px-1 text-sm font-medium">What to collect</legend>
+                <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Target type">
+                  {(targetTypes?.types ?? [
+                    { value: 'single_page' as TargetType, label: 'Single page' },
+                    { value: 'paginated' as TargetType, label: 'Paginated listing' },
+                  ]).map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={form.target_type === opt.value}
+                      onClick={() => setForm((f) => ({ ...f, target_type: opt.value }))}
+                      className={cn(
+                        'rounded-md border px-3 py-1.5 text-xs font-medium transition-colors text-left',
+                        form.target_type === opt.value
+                          ? 'bg-primary text-primary-foreground border-primary'
+                          : 'border-border text-muted-foreground hover:border-primary/50 hover:text-foreground'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-xs text-muted-foreground">{TYPE_HELP[form.target_type]}</p>
+
+                {form.target_type === 'paginated' && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="f-max-pages">Listing pages, at most</Label>
+                      <Input id="f-max-pages" type="number" min={1} max={200} value={form.max_pages}
+                        onChange={(e) => setForm((f) => ({ ...f, max_pages: parseInt(e.target.value, 10) || 1 }))} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="f-next">“Next” link (CSS selector, optional)</Label>
+                      <Input id="f-next" placeholder="found automatically — e.g. a.pagination-next"
+                        value={form.next_page_selector}
+                        onChange={(e) => setForm((f) => ({ ...f, next_page_selector: e.target.value }))} />
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="f-pattern">Open each posting’s page (URL pattern, optional)</Label>
+                    <Input id="f-pattern" placeholder="https://jobs.example.com/jobs/*"
+                      value={form.detail_url_pattern}
+                      onChange={(e) => setForm((f) => ({ ...f, detail_url_pattern: e.target.value }))} />
+                  </div>
+                  {form.detail_url_pattern.trim() && (
+                    <div className="space-y-1.5">
+                      <Label htmlFor="f-max-detail">Posting pages, at most</Label>
+                      <Input id="f-max-detail" type="number" min={0} max={500} value={form.max_detail_pages}
+                        onChange={(e) => setForm((f) => ({ ...f, max_detail_pages: parseInt(e.target.value, 10) || 0 }))} />
+                    </div>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Links matching the pattern are opened for the full posting text
+                  (<code className="font-mono">*</code> matches within one path segment,{' '}
+                  <code className="font-mono">**</code> across several). Leave empty to read postings from the listing only.
+                  {targetTypes && (
+                    <> A scan loads at most {targetTypes.limits.max_pages_per_scrape} pages in total;
+                      reaching any limit is reported as a partial result.</>
+                  )}
+                </p>
+              </fieldset>
 
               <div className="rounded-lg border border-border/60 p-4 space-y-3">
                 <div className="flex items-center gap-2">
@@ -514,7 +475,7 @@ export default function TargetsPage() {
                       )}
                       {!t.active && <Badge variant="secondary" className="text-xs">Inactive</Badge>}
                     </div>
-                    <a href={t.url} target="_blank" rel="noopener noreferrer"
+                    <a href={httpUrl(t.url)} target="_blank" rel="noopener noreferrer"
                       className="text-xs text-muted-foreground hover:text-primary truncate block mt-0.5">{t.url}</a>
                     {t.goal && (
                       <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1">
@@ -522,14 +483,31 @@ export default function TargetsPage() {
                         <span className="italic">{t.goal}</span>
                       </p>
                     )}
-                    {t.last_error && (
-                      <p className="text-xs text-destructive mt-1 flex items-center gap-1">
-                        <AlertCircle className="h-3 w-3" />{t.last_error}
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {t.target_type === 'paginated'
+                        ? `Paginated listing, up to ${t.max_pages} pages`
+                        : 'Single page'}
+                      {t.detail_url_pattern && t.max_detail_pages > 0 &&
+                        ` · opens up to ${t.max_detail_pages} posting pages`}
+                    </p>
+                    {t.last_error && (t.status === 'partial' ? (
+                      <p className="text-xs text-amber-700 dark:text-amber-400 mt-1 flex items-start gap-1">
+                        <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{t.last_error}
                       </p>
-                    )}
+                    ) : (
+                      <p className="text-xs text-destructive mt-1 flex items-start gap-1">
+                        <AlertCircle className="h-3 w-3 mt-0.5 shrink-0" />{t.last_error}
+                      </p>
+                    ))}
+                    {(t.last_notices ?? []).map((notice) => (
+                      <p key={notice} className="text-xs text-muted-foreground mt-1 flex items-start gap-1">
+                        <Info className="h-3 w-3 mt-0.5 shrink-0" />{notice}
+                      </p>
+                    ))}
                     <div className="flex items-center gap-4 mt-2">
                       <span className="text-xs text-muted-foreground">
                         <span className="font-medium text-foreground">{t.job_count ?? 0}</span> jobs
+                        {t.inactive_job_count > 0 && ` (+${t.inactive_job_count} no longer listed)`}
                       </span>
                       <span className="text-xs text-muted-foreground">Last scan: {fmt(t.last_scraped_at)}</span>
                       {t.scrape_count > 0 && (
@@ -540,7 +518,7 @@ export default function TargetsPage() {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <Button variant="outline" size="icon" className="h-7 w-7" title="Scan now"
                       onClick={() => handleScrape(t.id)}
-                      disabled={t.status === 'running' || scrapingIds.has(t.id) || !apifyStatus?.configured}>
+                      disabled={t.status === 'running' || scrapingIds.has(t.id) || !canScan}>
                       {t.status === 'running' || scrapingIds.has(t.id)
                         ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         : <Play className="h-3.5 w-3.5" />}

@@ -20,8 +20,8 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
+import { apiFetch, downloadFile } from '@/lib/api';
 
 interface Doc {
   id: string;
@@ -85,8 +85,8 @@ export default function DocumentsPage({ initialJobId }: Props) {
   const fetchDocs = async () => {
     const params = jobFilter !== 'all' ? `?job_id=${jobFilter}` : '';
     const [docsRes, statsRes] = await Promise.all([
-      fetch(`/api/documents${params}`),
-      fetch('/api/documents/stats'),
+      apiFetch(`/api/documents${params}`),
+      apiFetch('/api/documents/stats'),
     ]);
     if (docsRes.ok) setDocs(await docsRes.json());
     if (statsRes.ok) setStats(await statsRes.json());
@@ -94,7 +94,7 @@ export default function DocumentsPage({ initialJobId }: Props) {
   };
 
   const fetchJobs = async () => {
-    const res = await fetch('/api/jobs?limit=200');
+    const res = await apiFetch('/api/jobs?limit=200');
     if (res.ok) {
       const d = await res.json();
       const unique = new Map<string, Job>();
@@ -125,7 +125,7 @@ export default function DocumentsPage({ initialJobId }: Props) {
     const form = new FormData();
     form.append('file', file);
     try {
-      const res = await fetch(`/api/documents/upload/${targetJobId}`, { method: 'POST', body: form });
+      const res = await apiFetch(`/api/documents/upload/${targetJobId}`, { method: 'POST', body: form });
       if (!res.ok) { const err = await res.json(); alert(err.detail || 'Upload failed.'); }
       else await fetchDocs();
     } finally {
@@ -136,9 +136,17 @@ export default function DocumentsPage({ initialJobId }: Props) {
 
   const handleDelete = async (id: string) => {
     if (!confirm('Delete this document?')) return;
-    await fetch(`/api/documents/${id}`, { method: 'DELETE' });
+    await apiFetch(`/api/documents/${id}`, { method: 'DELETE' });
     if (prepDoc?.id === id) { setPrepDoc(null); setMessages([]); }
     fetchDocs();
+  };
+
+  const handleDownload = async (doc: Doc) => {
+    try {
+      await downloadFile(`/api/documents/${doc.id}/download`, doc.filename);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'Download failed.');
+    }
   };
 
   const handleStartPrep = (doc: Doc) => {
@@ -166,7 +174,7 @@ export default function DocumentsPage({ initialJobId }: Props) {
       .map((m) => ({ role: m.role, content: m.content }));
 
     try {
-      const res = await fetch('/api/documents/chat', {
+      const res = await apiFetch('/api/documents/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -333,11 +341,12 @@ export default function DocumentsPage({ initialJobId }: Props) {
                       <Bot className="h-3 w-3 mr-1" />
                       {prepDoc?.id === doc.id ? 'Close' : 'Interview Prep'}
                     </Button>
-                    <a href={`/api/documents/${doc.id}/download`} download={doc.filename}>
-                      <Button variant="outline" size="icon" className="h-7 w-7" title="Download">
-                        <Download className="h-3.5 w-3.5" />
-                      </Button>
-                    </a>
+                    <Button
+                      variant="outline" size="icon" className="h-7 w-7" title="Download"
+                      onClick={() => handleDownload(doc)}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                    </Button>
                     <Button
                       variant="outline" size="icon"
                       className="h-7 w-7 text-destructive hover:bg-destructive/10"

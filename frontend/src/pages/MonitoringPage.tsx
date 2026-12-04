@@ -27,6 +27,7 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
+import { apiFetch } from '@/lib/api';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -42,13 +43,14 @@ interface Overview {
   last_scan: string | null;
   error_sessions: number;
   completed_sessions: number;
+  partial_sessions: number;
 }
 
 interface TimelineDay { date: string; label: string; count: number; }
 interface CategoryRow { category: string; count: number; }
 interface TargetPerf {
   target_id: string; target_name: string; target_url: string;
-  total_sessions: number; completed: number; errored: number;
+  total_sessions: number; completed: number; partial: number; errored: number;
   jobs_found: number; new_jobs: number; success_rate: number; last_run: string | null;
 }
 interface FlaggedJob {
@@ -60,6 +62,43 @@ interface AuditEvent {
   target: string; message: string; details: Record<string, unknown>;
 }
 interface AnalysisResult { analyzed: number; flagged: number; clean: number; flag_rate: number; }
+interface SystemStatus {
+  status: 'ok' | 'degraded';
+  mongo: 'ok' | 'unavailable';
+  scheduler: {
+    status: 'ok' | 'failing' | 'stalled' | 'stopped';
+    tick_seconds: number;
+    last_success_at: string | null;
+    consecutive_failures: number;
+    last_error: string | null;
+    last_error_at: string | null;
+  };
+  scrapes: {
+    running: number;
+    max_concurrent: number;
+    targets: { target_id: string; target_name: string; triggered_by: string | null; since: string | null }[];
+  };
+  // Spend over the last 24 hours against the daily budgets (0 = no budget).
+  usage: {
+    scrapes: number;
+    pages: number;
+    page_budget: number;
+    extraction_calls: number;
+    extraction_call_budget: number;
+    input_tokens: number;
+    output_tokens: number;
+    apify_usd: number;
+    exhausted: boolean;
+    message: string | null;
+  } | null;
+}
+
+const SCHEDULER_EXPLANATION: Record<SystemStatus['scheduler']['status'], string> = {
+  ok: 'Checking for due targets on schedule.',
+  failing: 'The last check failed. Scheduled scans are not starting.',
+  stalled: 'No check has completed for several intervals. Scheduled scans are not starting.',
+  stopped: 'The scheduler is not running. Scheduled scans are not starting.',
+};
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -98,6 +137,7 @@ const SEVERITY_STYLE = {
 const EVENT_ICONS: Record<string, typeof Activity> = {
   scrape_start:    Zap,
   scrape_complete: CheckCircle2,
+  scrape_partial:  AlertTriangle,
   scrape_error:    AlertTriangle,
   hallucination:   ShieldAlert,
 };
@@ -178,19 +218,22 @@ export default function MonitoringPage() {
   const [analysisResult, setAnalysisResult] = useState<AnalysisResult | null>(null);
   const [auditFilter, setAuditFilter] = useState<string>('all');
   const [refreshing, setRefreshing] = useState(false);
+  const [system, setSystem] = useState<SystemStatus | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const fetchAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [ov, tl, cats, tp, fl, au] = await Promise.all([
-        fetch('/api/monitor/overview').then((r) => r.ok ? r.json() : null),
-        fetch('/api/monitor/timeline').then((r) => r.ok ? r.json() : []),
-        fetch('/api/monitor/categories').then((r) => r.ok ? r.json() : []),
-        fetch('/api/monitor/target-perf').then((r) => r.ok ? r.json() : []),
-        fetch('/api/monitor/hallucinations').then((r) => r.ok ? r.json() : { jobs: [], total: 0 }),
-        fetch('/api/monitor/audit?limit=80').then((r) => r.ok ? r.json() : []),
+      const [sys, ov, tl, cats, tp, fl, au] = await Promise.all([
+        apiFetch('/api/monitor/system').then((r) => r.ok ? r.json() : null),
+        apiFetch('/api/monitor/overview').then((r) => r.ok ? r.json() : null),
+        apiFetch('/api/monitor/timeline').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/categories').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/target-perf').then((r) => r.ok ? r.json() : []),
+        apiFetch('/api/monitor/hallucinations').then((r) => r.ok ? r.json() : { jobs: [], total: 0 }),
+        apiFetch('/api/monitor/audit?limit=80').then((r) => r.ok ? r.json() : []),
       ]);
+      setSystem(sys);
       if (ov) setOverview(ov);
       setTimeline(tl);
       setCategories(cats);
@@ -214,7 +257,7 @@ export default function MonitoringPage() {
     setAnalyzing(true);
     setAnalysisResult(null);
     try {
-      const res = await fetch('/api/monitor/analyze', { method: 'POST' });
+      const res = await apiFetch('/api/monitor/analyze', { method: 'POST' });
       if (res.ok) {
         const result = await res.json();
         setAnalysisResult(result);
@@ -253,6 +296,73 @@ export default function MonitoringPage() {
         </Button>
       </div>
 
+      {/* ── System status: is collection actually happening? ─────────────── */}
+      {system && (
+        <Card className={cn(system.status !== 'ok' && 'border-destructive/50 bg-destructive/5')}>
+          <CardContent className="p-4 space-y-2">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
+              <span className="flex items-center gap-2">
+                {system.scheduler.status === 'ok'
+                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
+                  : <AlertTriangle className="h-4 w-4 text-destructive" />}
+                <span className="font-medium">Scheduler: {system.scheduler.status}</span>
+                <span className="text-xs text-muted-foreground">
+                  last successful check {timeAgo(system.scheduler.last_success_at)}
+                </span>
+              </span>
+              <span className="flex items-center gap-2">
+                {system.mongo === 'ok'
+                  ? <CheckCircle2 className="h-4 w-4 text-green-600" />
+                  : <AlertTriangle className="h-4 w-4 text-destructive" />}
+                <span className="font-medium">Database: {system.mongo}</span>
+              </span>
+              <span className="flex items-center gap-2">
+                <Zap className="h-4 w-4 text-primary" />
+                <span className="font-medium">
+                  {system.scrapes.running} scan{system.scrapes.running !== 1 ? 's' : ''} in progress
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  (up to {system.scrapes.max_concurrent} at once)
+                </span>
+              </span>
+            </div>
+            {system.scheduler.status !== 'ok' && (
+              <p className="text-xs text-destructive">
+                {SCHEDULER_EXPLANATION[system.scheduler.status]}
+                {system.scheduler.last_error && (
+                  <span className="block font-mono mt-1 break-words">
+                    {system.scheduler.last_error}
+                    {system.scheduler.consecutive_failures > 1
+                      ? ` (${system.scheduler.consecutive_failures} checks in a row)` : ''}
+                  </span>
+                )}
+              </p>
+            )}
+            {system.usage && (
+              <p className={cn('text-xs', system.usage.exhausted ? 'text-destructive' : 'text-muted-foreground')}>
+                Last 24 hours: {system.usage.pages}
+                {system.usage.page_budget > 0 ? ` of ${system.usage.page_budget}` : ''} pages loaded
+                {' · '}{system.usage.extraction_calls}
+                {system.usage.extraction_call_budget > 0 ? ` of ${system.usage.extraction_call_budget}` : ''} Claude requests
+                {' · '}{(system.usage.input_tokens + system.usage.output_tokens).toLocaleString()} tokens
+                {system.usage.apify_usd > 0 ? ` · Apify $${system.usage.apify_usd.toFixed(2)}` : ''}
+                {system.usage.exhausted && system.usage.message && (
+                  <span className="block mt-1 font-medium">{system.usage.message}</span>
+                )}
+              </p>
+            )}
+            {system.scrapes.targets.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Scanning now:{' '}
+                {system.scrapes.targets
+                  .map((t) => `${t.target_name || t.target_id} (${t.triggered_by === 'cron' ? 'scheduled' : 'manual'}, started ${timeAgo(t.since)})`)
+                  .join(' · ')}
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* ══ STEP 12: PERFORMANCE DASHBOARD ════════════════════════════════ */}
 
       {/* KPI cards */}
@@ -261,7 +371,8 @@ export default function MonitoringPage() {
           <KpiCard label="Total Jobs" value={overview.total_jobs} icon={Sparkles}
             sub={`+${overview.total_new_jobs_discovered} discovered`} />
           <KpiCard label="Success Rate" value={`${overview.success_rate}%`} icon={TrendingUp}
-            sub={`${overview.completed_sessions}/${overview.total_sessions} sessions`} />
+            sub={`${overview.completed_sessions}/${overview.total_sessions} complete` +
+              (overview.partial_sessions > 0 ? `, ${overview.partial_sessions} partial` : '')} />
           <KpiCard label="Active Sources" value={overview.active_targets} icon={Globe} />
           <KpiCard label="Flagged" value={overview.flagged_jobs} icon={ShieldAlert}
             accent={overview.flagged_jobs > 0}
@@ -370,6 +481,7 @@ export default function MonitoringPage() {
                         <span className={cn('font-medium', t.success_rate >= 80 ? 'text-green-600' : t.success_rate >= 50 ? 'text-yellow-600' : 'text-destructive')}>
                           {t.success_rate}%
                         </span>
+                        {t.partial > 0 && <span className="text-amber-700 dark:text-amber-400 ml-1">({t.partial} partial)</span>}
                         {t.errored > 0 && <span className="text-destructive ml-1">({t.errored} err)</span>}
                       </td>
                       <td className="px-4 py-2.5 text-muted-foreground">{timeAgo(t.last_run)}</td>

@@ -1,0 +1,22 @@
+{
+ "name": "ashby-linear",
+ "target": {
+  "url": "https://jobs.ashbyhq.com/linear"
+ },
+ "fetched_at": "2026-11-15T14:38:08+00:00",
+ "link_numbers": "after_link",
+ "pages": [
+  {
+   "url": "https://jobs.ashbyhq.com/linear",
+   "chars": 3000,
+   "links": 38,
+   "next_url": null,
+   "next_enqueued": false
+  }
+ ],
+ "pages_failed": 0,
+ "posting_links_in_dom": 33,
+ "log_tail": [
+  "INFO listing page https://jobs.ashbyhq.com/linear: 3000 characters, 38 links, 0 page(s) queued"
+ ]
+}
