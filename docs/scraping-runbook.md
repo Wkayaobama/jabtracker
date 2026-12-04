@@ -4,27 +4,40 @@ How to successfully scrape a job-board URL end-to-end with this stack.
 
 > **Branch status (`feat/httpx-fallback-scraper`).** What's wired:
 >
-> - `backend/app/url_normalize.py` — pure helper.
-> - `backend/app/routes/targets.py` — the Pydantic `_check_url`
->   validator used by `POST /api/targets` and `PUT /api/targets/{id}`
->   runs every incoming URL through `normalize_url` before
->   `validate_start_url`. So pasting `https://jobs.lever.co/palantir`
->   in the UI stores the row as `https://api.lever.co/v0/postings/palantir?mode=json`,
->   and every downstream read (list, scrape, Apify fetch) sees the
->   normalized URL. **This is the "reverse-engineered link" fix.**
-> - `backend/app/routes/httpx_scraper.py` — `scrape_url_via_httpx(...)`
->   (pure function) and `run_httpx_scrape(db, target_id, ...)` (full
->   orchestration, but built against the pre-service `db.*` shape, not
->   the upstream `app.scraping.service.ScrapeService` architecture).
->   The pure function is reachable from the CLI below; the orchestrator
->   is reference-only — see follow-up.
-> - `backend/app/scripts/check_real_scrape.py` — CLI over the pure fn.
+> - `backend/app/url_normalize.py` — static rewrite rules for Lever
+>   and Greenhouse (`jobs.lever.co/<co>` → Lever JSON API,
+>   `boards.greenhouse.io/<co>` → Greenhouse boards-api). Pure helper,
+>   idempotent, pass-through for unknown URLs.
+> - `backend/app/url_discover.py` — Claude-powered reverse-engineer
+>   fallback. When the primary fetch returns a page whose body has no
+>   job content, this module hands the HTML to Claude with a tool-use
+>   schema that forces a structured `{found, jobs_url, reasoning}`
+>   response. Output is machine-parseable, not free-text.
+> - `backend/app/url_cache.py` — tiny Mongo-backed cache (collection
+>   `url_rewrite_cache`) so discovered rewrites survive across scrapes.
+>   One-time Claude cost per unknown domain, not per scrape.
+> - `backend/app/routes/httpx_scraper.py`:
+>   - `scrape_url_via_httpx(url, system_prompt)` — pure fetch+extract.
+>   - `scrape_url_resilient(url, system_prompt, *, db=None, allow_discovery=True)`
+>     — orchestrates: normalize → cache lookup → fetch → extract → if
+>     empty, discover → retry → cache. Returns `{jobs, url_used, steps}`
+>     with a full audit trail.
+>   - `run_httpx_scrape(db, target_id, ...)` — full orchestration built
+>     against the pre-service `db.*` shape; **reference-only**, not
+>     plugged into the upstream `ScrapeService`.
+> - `backend/app/routes/targets.py` — the Pydantic `_check_url` validator
+>   shared by `POST /api/targets` and `PUT /api/targets/{id}` runs every
+>   incoming URL through `normalize_url` before `validate_start_url`.
+>   So pasting `https://jobs.lever.co/palantir` in the UI stores the row
+>   as `https://api.lever.co/v0/postings/palantir?mode=json`.
+> - `backend/app/scripts/check_real_scrape.py` — CLI over
+>   `scrape_url_resilient`. JSON by default, `--csv`, `--no-discover`.
+>   Audit trail goes to stderr.
 >
 > Not yet in: new routes under `/api/scraper/run-httpx/*`, frontend
-> play-button swap. Not strictly needed if Apify is healthy — Apify's
-> headless browser handles the normalized JSON endpoints fine. A
-> follow-up can wire the httpx path through `ScrapeService` as a
-> second fetcher strategy if the Apify dep ever breaks again.
+> play-button swap, integration of `scrape_url_resilient` into the
+> upstream `ScrapeService`. Those are separate follow-ups — the
+> helpers are all here and usable from the CLI today.
 
 ## What exists on `main`
 

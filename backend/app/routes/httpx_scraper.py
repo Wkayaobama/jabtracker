@@ -24,6 +24,8 @@ import httpx
 from bson import ObjectId
 
 from app.claude_examples import extract_structured
+from app.url_cache import lookup_rewrite, store_rewrite
+from app.url_discover import discover_jobs_endpoint
 from app.url_normalize import normalize_url
 
 
@@ -96,17 +98,8 @@ _USER_AGENT = (
 )
 
 
-async def scrape_url_via_httpx(
-    url: str,
-    system_prompt: str,
-    max_text_chars: int = 12_000,
-    max_tokens: int = 4096,
-) -> list[dict]:
-    """Fetch `url`, strip to text, Claude-extract jobs. Returns list of jobs.
-
-    No DB writes. Idempotent-ish (same URL, same model, same prompt may
-    still produce slightly different structured output run-to-run).
-    """
+async def _fetch_html(url: str) -> str:
+    """GET `url`, return the raw response body. Raises on non-2xx."""
     async with httpx.AsyncClient(
         follow_redirects=True,
         timeout=30.0,
@@ -114,15 +107,24 @@ async def scrape_url_via_httpx(
     ) as client:
         resp = await client.get(url)
         resp.raise_for_status()
-        text = html_to_text(resp.text)[:max_text_chars]
+        return resp.text
 
+
+async def _extract_jobs_from_html(
+    html: str,
+    source_url: str,
+    system_prompt: str,
+    max_text_chars: int = 12_000,
+    max_tokens: int = 4096,
+) -> list[dict]:
+    """Strip `html` to text and Claude-extract jobs. No network for fetch."""
+    text = html_to_text(html)[:max_text_chars]
     if not text:
         return []
-
     result = await extract_structured(
         user_message=(
             f"Extract every distinct job posting from the text below "
-            f"(scraped from: {url}).\n\n"
+            f"(scraped from: {source_url}).\n\n"
             f"For each posting: title, company, location, short description "
             f"(<=300 chars), URL if visible, salary range, posting date, "
             f"category from the enum, and up to 5 skill tags. "
@@ -136,6 +138,104 @@ async def scrape_url_via_httpx(
         max_tokens=max_tokens,
     )
     return result.get("jobs", []) or []
+
+
+async def scrape_url_via_httpx(
+    url: str,
+    system_prompt: str,
+    max_text_chars: int = 12_000,
+    max_tokens: int = 4096,
+) -> list[dict]:
+    """Fetch `url`, strip to text, Claude-extract jobs. Returns list of jobs.
+
+    No DB writes. No reverse-engineer fallback — use `scrape_url_resilient`
+    for that. Kept as the simplest building block.
+    """
+    html = await _fetch_html(url)
+    return await _extract_jobs_from_html(
+        html, url, system_prompt, max_text_chars, max_tokens
+    )
+
+
+async def scrape_url_resilient(
+    url: str,
+    system_prompt: str,
+    *,
+    db=None,
+    allow_discovery: bool = True,
+    max_text_chars: int = 12_000,
+    max_tokens: int = 4096,
+) -> dict:
+    """Fetch + extract with normalize -> cache -> discover fallback chain.
+
+    Returns a dict:
+        {
+            "jobs": [...],
+            "url_used": "...",  # final URL that actually produced the jobs
+            "steps": [...],     # audit trail, one entry per attempt step
+        }
+
+    `db=None` skips the Mongo cache (lookup and store become no-ops).
+    `allow_discovery=False` skips the Claude reverse-engineer call;
+    behaves like `scrape_url_via_httpx` with an audit trail.
+    """
+    steps: list[dict] = []
+
+    # 1. Static rewrite rules (Lever, Greenhouse boards.*).
+    normalized = normalize_url(url)
+    if normalized != url:
+        steps.append({"step": "normalize", "from": url, "to": normalized})
+    current_url = normalized
+
+    # 2. Mongo cache lookup — a prior discovery may have mapped this URL.
+    cached = await lookup_rewrite(db, current_url)
+    if cached:
+        steps.append({"step": "cache_lookup", "from": current_url, "to": cached})
+        current_url = cached
+    else:
+        steps.append({"step": "cache_lookup", "from": current_url, "to": None})
+
+    # 3. Primary fetch + extract.
+    try:
+        html = await _fetch_html(current_url)
+        steps.append({"step": "fetch", "url": current_url, "status": "ok", "html_chars": len(html)})
+    except Exception as exc:
+        steps.append({"step": "fetch", "url": current_url, "status": "error", "error": str(exc)})
+        return {"jobs": [], "url_used": current_url, "steps": steps}
+
+    jobs = await _extract_jobs_from_html(
+        html, current_url, system_prompt, max_text_chars, max_tokens
+    )
+    steps.append({"step": "extract", "url": current_url, "jobs_found": len(jobs)})
+
+    if jobs or not allow_discovery:
+        return {"jobs": jobs, "url_used": current_url, "steps": steps}
+
+    # 4. Empty result — ask Claude to reverse-engineer the page.
+    discovered = await discover_jobs_endpoint(html, current_url)
+    steps.append({"step": "discover", "source": current_url, "found": discovered})
+    if not discovered:
+        return {"jobs": [], "url_used": current_url, "steps": steps}
+
+    # 5. Retry on the discovered URL.
+    try:
+        html2 = await _fetch_html(discovered)
+        steps.append({"step": "fetch", "url": discovered, "status": "ok", "html_chars": len(html2)})
+    except Exception as exc:
+        steps.append({"step": "fetch", "url": discovered, "status": "error", "error": str(exc)})
+        return {"jobs": [], "url_used": discovered, "steps": steps}
+
+    jobs2 = await _extract_jobs_from_html(
+        html2, discovered, system_prompt, max_text_chars, max_tokens
+    )
+    steps.append({"step": "extract", "url": discovered, "jobs_found": len(jobs2)})
+
+    # 6. Cache the rewrite for future scrapes of the same source URL.
+    if jobs2:
+        await store_rewrite(db, current_url, discovered)
+        steps.append({"step": "cache_store", "from": current_url, "to": discovered})
+
+    return {"jobs": jobs2, "url_used": discovered, "steps": steps}
 
 
 async def run_httpx_scrape(
