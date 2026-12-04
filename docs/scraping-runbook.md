@@ -48,6 +48,21 @@ How to successfully scrape a job-board URL end-to-end with this stack.
 
 ## Adding a new board
 
+### Step 1 — probe the URL to see what signals it carries
+
+```powershell
+docker compose exec backend python -m app.scripts.probe_url <url>
+```
+
+Prints status/length/content-type, known-board hostname hits, captured
+embed URLs / slugs / tokens, Next.js `<script id>` blocks, and — most
+usefully — whether an existing rule in `url_patterns` already matches
+(on the URL or on the fetched HTML). If nothing matches and the HTML
+shows an embed script, token, or sibling API URL, that's the signal
+you want to turn into a rule.
+
+### Step 2 — add one entry
+
 Open `backend/app/url_patterns.py` and add one entry to `_RAW_PATTERNS`:
 
 ```python
