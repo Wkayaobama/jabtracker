@@ -2,24 +2,29 @@
 
 How to successfully scrape a job-board URL end-to-end with this stack.
 
-> **Branch status (`feat/httpx-fallback-scraper`).** This branch ships
-> an additive httpx fallback that is **not yet wired into the main
-> `ScrapeService`**. What's in:
+> **Branch status (`feat/httpx-fallback-scraper`).** What's wired:
 >
-> - `backend/app/url_normalize.py` — pure helper
+> - `backend/app/url_normalize.py` — pure helper.
+> - `backend/app/routes/targets.py` — the Pydantic `_check_url`
+>   validator used by `POST /api/targets` and `PUT /api/targets/{id}`
+>   runs every incoming URL through `normalize_url` before
+>   `validate_start_url`. So pasting `https://jobs.lever.co/palantir`
+>   in the UI stores the row as `https://api.lever.co/v0/postings/palantir?mode=json`,
+>   and every downstream read (list, scrape, Apify fetch) sees the
+>   normalized URL. **This is the "reverse-engineered link" fix.**
 > - `backend/app/routes/httpx_scraper.py` — `scrape_url_via_httpx(...)`
 >   (pure function) and `run_httpx_scrape(db, target_id, ...)` (full
 >   orchestration, but built against the pre-service `db.*` shape, not
->   the upstream `app.scraping.service.ScrapeService` architecture)
-> - `backend/app/scripts/check_real_scrape.py` — CLI over the pure fn
+>   the upstream `app.scraping.service.ScrapeService` architecture).
+>   The pure function is reachable from the CLI below; the orchestrator
+>   is reference-only — see follow-up.
+> - `backend/app/scripts/check_real_scrape.py` — CLI over the pure fn.
 >
-> Not yet in: new routes under `/api/scraper/run-httpx/*`, URL
-> normalization in `/api/targets` create/update, frontend play-button
-> swap. Those existed in the author's local but target the old
-> module layout; a follow-up should re-implement them against the
-> upstream `ScrapeService` and the new `routes/targets.py` Pydantic
-> validators. The runbook below describes the **target** end-state,
-> not what this specific branch provides.
+> Not yet in: new routes under `/api/scraper/run-httpx/*`, frontend
+> play-button swap. Not strictly needed if Apify is healthy — Apify's
+> headless browser handles the normalized JSON endpoints fine. A
+> follow-up can wire the httpx path through `ScrapeService` as a
+> second fetcher strategy if the Apify dep ever breaks again.
 
 ## What exists on `main`
 

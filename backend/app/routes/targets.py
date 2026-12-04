@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.config import settings
 from app.scraping import crawl_plan
 from app.timeutil import iso, utcnow
+from app.url_normalize import normalize_url
 
 router = APIRouter(prefix="/api/targets", tags=["targets"])
 
@@ -37,8 +38,11 @@ TargetType = Literal["single_page", "paginated"]
 
 
 def _check_url(value: str) -> str:
+    # Rewrite known SPA careers URLs (Lever, Greenhouse) to their
+    # server-rendered JSON siblings before validation. Pass-through for
+    # anything we don't recognise; idempotent on already-normalized URLs.
     try:
-        return crawl_plan.validate_start_url(value)
+        return crawl_plan.validate_start_url(normalize_url(value))
     except crawl_plan.InvalidTarget as exc:
         raise ValueError(str(exc)) from exc
 
