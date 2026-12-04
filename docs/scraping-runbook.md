@@ -4,15 +4,22 @@ How to successfully scrape a job-board URL end-to-end with this stack.
 
 > **Branch status (`feat/httpx-fallback-scraper`).** What's wired:
 >
-> - `backend/app/url_normalize.py` — static rewrite rules for Lever
->   and Greenhouse (`jobs.lever.co/<co>` → Lever JSON API,
->   `boards.greenhouse.io/<co>` → Greenhouse boards-api). Pure helper,
->   idempotent, pass-through for unknown URLs.
-> - `backend/app/url_discover.py` — Claude-powered reverse-engineer
->   fallback. When the primary fetch returns a page whose body has no
->   job content, this module hands the HTML to Claude with a tool-use
->   schema that forces a structured `{found, jobs_url, reasoning}`
->   response. Output is machine-parseable, not free-text.
+> - `backend/app/url_patterns.py` — **the single source of truth for every
+>   board rule**. One dict (`_RAW_PATTERNS`) keyed by rule name, each entry
+>   carrying `scope` (`"url"` for input-URL rewrites, `"html"` for content-
+>   level discovery), a regex with named groups, and a `str.format` template
+>   referencing those groups. Adding a new board is a one-entry change here
+>   and every call site picks it up. Ships with three rules:
+>     - `lever_board` (`jobs.lever.co/<slug>` → Lever JSON API)
+>     - `greenhouse_board` (`boards.greenhouse.io/<slug>` → Greenhouse API)
+>     - `greenhouse_embed_script` (any page with `<script src="boards.greenhouse.io/embed/job_board/js?for=<slug>">` → derived Greenhouse API URL)
+> - `backend/app/url_normalize.py` — thin wrapper that consults the
+>   registry's `scope="url"` rules. Same public signature `normalize_url(url) -> str`.
+> - `backend/app/url_discover.py` — fetches a static fast path from the
+>   registry's `scope="html"` rules before falling back to a Claude
+>   reverse-engineer call with a forced tool-use schema
+>   (`{found, jobs_url, reasoning}`). Output is machine-parseable, not
+>   free-text.
 > - `backend/app/url_cache.py` — tiny Mongo-backed cache (collection
 >   `url_rewrite_cache`) so discovered rewrites survive across scrapes.
 >   One-time Claude cost per unknown domain, not per scrape.
@@ -20,8 +27,8 @@ How to successfully scrape a job-board URL end-to-end with this stack.
 >   - `scrape_url_via_httpx(url, system_prompt)` — pure fetch+extract.
 >   - `scrape_url_resilient(url, system_prompt, *, db=None, allow_discovery=True)`
 >     — orchestrates: normalize → cache lookup → fetch → extract → if
->     empty, discover → retry → cache. Returns `{jobs, url_used, steps}`
->     with a full audit trail.
+>     empty, discover (static → Claude) → retry → cache. Returns
+>     `{jobs, url_used, steps}` with a full audit trail.
 >   - `run_httpx_scrape(db, target_id, ...)` — full orchestration built
 >     against the pre-service `db.*` shape; **reference-only**, not
 >     plugged into the upstream `ScrapeService`.
@@ -38,6 +45,37 @@ How to successfully scrape a job-board URL end-to-end with this stack.
 > play-button swap, integration of `scrape_url_resilient` into the
 > upstream `ScrapeService`. Those are separate follow-ups — the
 > helpers are all here and usable from the CLI today.
+
+## Adding a new board
+
+Open `backend/app/url_patterns.py` and add one entry to `_RAW_PATTERNS`:
+
+```python
+"workday_careers": {
+    "scope": "url",  # or "html" for content-level signatures
+    "regex": r"^https?://(?P<tenant>[\w-]+)\.wd\d+\.myworkdayjobs\.com/.*$",
+    "template": "https://{tenant}.wd1.myworkdayjobs.com/wday/cxs/{tenant}/jobs",
+    "notes": "Workday tenant careers URL -> JSON API.",
+},
+```
+
+Rules of thumb:
+- Use **named groups** in the regex (`(?P<name>...)`), reference them in
+  the template with `{name}`.
+- `scope: "url"` fires on the raw URL the user pasted; the regex should
+  typically be anchored (`^...$`).
+- `scope: "html"` fires on the fetched page HTML as a static fast path
+  before the Claude reverse-engineer call; use `re.search`-style patterns
+  (no anchors) matching the signature within the HTML.
+- The registry is iterated in insertion order; put more-specific rules
+  first if two could match.
+- Both `normalize_url` and `discover_jobs_endpoint` automatically pick
+  up new entries — no call-site changes needed.
+
+### Validated examples
+
+- `https://jobs.lever.co/palantir` → `https://api.lever.co/v0/postings/palantir?mode=json` (rule `lever_board`)
+- `https://www.greenhouse.com/uk/careers/opportunities` → `https://boards-api.greenhouse.io/v1/boards/greenhouse/jobs` (rule `greenhouse_embed_script`, 18 jobs recovered end-to-end)
 
 ## What exists on `main`
 

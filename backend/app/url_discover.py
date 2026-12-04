@@ -22,6 +22,7 @@ from typing import Any, Optional
 
 from app.claude_examples import get_client
 from app.config import settings
+from app.url_patterns import match_html
 
 
 log = logging.getLogger(__name__)
@@ -83,6 +84,18 @@ MAX_HTML_CHARS = 40_000
 _ABS_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 
 
+# ---------------------------------------------------------------------------
+# Cheap static fast paths — if a known embed signature in `url_patterns`
+# resolves the jobs endpoint, we return that URL without calling Claude.
+# Add new signatures in url_patterns._RAW_PATTERNS with scope="html".
+# ---------------------------------------------------------------------------
+
+
+def _static_discover(html: str) -> Optional[tuple[str, str]]:
+    """Return (rule_name, api_url) from the url_patterns html rules, or None."""
+    return match_html(html)
+
+
 async def discover_jobs_endpoint(
     html: str,
     source_url: str,
@@ -90,13 +103,24 @@ async def discover_jobs_endpoint(
 ) -> Optional[str]:
     """Ask Claude which URL this careers page fetches jobs from.
 
-    Returns the discovered absolute URL, or None if Claude can't find
-    one (or returns a value that doesn't look like an absolute URL).
+    Fast path: if the HTML contains a known embed signature (Greenhouse
+    embed script with `?for=<slug>`, etc.), return the derived API URL
+    without calling Claude.
+
+    Slow path: hand Claude the HTML with a forced tool-use schema and
+    return the URL it names, or None if it couldn't find one.
+
     Safe to call with an empty or tiny HTML string — returns None.
     """
     html = (html or "").strip()
     if not html:
         return None
+
+    static = _static_discover(html)
+    if static and static[1] != source_url:
+        rule_name, api_url = static
+        log.info("url_discover: static match (%s) %s -> %s", rule_name, source_url, api_url)
+        return api_url
 
     client = get_client()
     prompt = (
